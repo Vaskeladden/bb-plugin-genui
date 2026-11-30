@@ -175,5 +175,12 @@ export function questionClosed(sent: readonly SentAnswer[] | null, question: str
  */
 export const CardDepthContext = createContext(0);
 
+/**
+ * True inside Your next move above the message field: the box is already the
+ * frame, so the outermost Card draws flat (no border, no padding, a small
+ * title) to keep the box as small as it can be.
+ */
+export const InNextMoveContext = createContext(false);
+
 /** True inside a Table cell, where Badges render as a status dot plus text. */
 export const InTableContext = createContext(false);

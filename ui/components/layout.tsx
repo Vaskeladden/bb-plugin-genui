@@ -4,7 +4,7 @@ import type { UiNode } from "../../core/types";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { RenderNode, RenderNodes } from "../render";
-import { CardDepthContext } from "../runtime";
+import { CardDepthContext, InNextMoveContext } from "../runtime";
 import { finiteNumber, list, nodes, optionalText, text, type Props } from "../values";
 import { RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight, type Entrance } from "./motion";
 import { SourceLine } from "./source";
@@ -12,13 +12,17 @@ import { SourceLine } from "./source";
 /** The frame enters at once; only its rows and items are staggered. */
 const FRAME: Entrance = { ...RISE, stagger: false };
 
-function CardTitle({ title, nested }: { title: string | null; nested: boolean }) {
+function CardTitle({ title, nested, small = false }: { title: string | null; nested: boolean; small?: boolean }) {
   if (title === null || title === "") return null;
   return (
     <h3
       className={cn(
         "m-0 text-balance text-foreground",
-        nested ? "text-sm font-medium leading-5" : "text-[15px] font-semibold leading-6 tracking-[-0.01em]",
+        small
+          ? "text-[13px] font-medium leading-5"
+          : nested
+            ? "text-sm font-medium leading-5"
+            : "text-[15px] font-semibold leading-6 tracking-[-0.01em]",
       )}
     >
       {title}
@@ -32,6 +36,7 @@ function CardTitle({ title, nested }: { title: string | null; nested: boolean })
  */
 export function Card({ props }: { props: Props }) {
   const depth = useContext(CardDepthContext);
+  const inNextMove = useContext(InNextMoveContext);
   const rise = useEntrance<HTMLElement>(FRAME);
   const { outer, inner } = useSmoothHeight<HTMLElement, HTMLDivElement>();
   const title = optionalText(props.title);
@@ -41,6 +46,17 @@ export function Card({ props }: { props: Props }) {
       <CardDepthContext value={depth + 1}>
         <section className="flex min-w-0 flex-1 flex-col gap-2.5 rounded-lg bg-surface-recessed px-3.5 py-3 text-sm text-foreground [&>[data-button-group]:last-child]:mt-auto">
           <CardTitle title={title} nested />
+          {children}
+        </section>
+      </CardDepthContext>
+    );
+  }
+  // In Your next move the box is the frame: the Card is only its title and content.
+  if (inNextMove) {
+    return (
+      <CardDepthContext value={depth + 1}>
+        <section className="flex min-w-0 flex-col gap-1.5 text-sm text-foreground">
+          <CardTitle title={title} nested={false} small />
           {children}
         </section>
       </CardDepthContext>
