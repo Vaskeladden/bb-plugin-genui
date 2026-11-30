@@ -14,6 +14,7 @@ import {
   nudgeWeight,
   numberList,
   parseQuantity,
+  plainDetail,
   planMessage,
   planTotal,
   rankOptions,
@@ -68,6 +69,15 @@ describe("readPlan", () => {
 
   it("starts optional steps unchecked", () => {
     expect(initialChecks(STEPS)).toEqual([true, true, false, true]);
+  });
+});
+
+describe("plainDetail", () => {
+  it("keeps the words of a markdown detail on one plain line", () => {
+    expect(plainDetail("Replaces `GEOCODE_SPACING_MS`, see [the docs](https://x.y) and **this**\nline")).toBe(
+      "Replaces GEOCODE_SPACING_MS, see the docs and this line",
+    );
+    expect(plainDetail("Four rounds is *enough*; snake_case_name stays")).toBe("Four rounds is enough; snake_case_name stays");
   });
 });
 
