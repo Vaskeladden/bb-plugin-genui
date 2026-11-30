@@ -182,5 +182,11 @@ export const CardDepthContext = createContext(0);
  */
 export const InNextMoveContext = createContext(false);
 
+/**
+ * In Your next move, the place at the end of the Card's title line where a
+ * question puts its one action (a Plan's Go); null elsewhere.
+ */
+export const CardActionsContext = createContext<HTMLElement | null>(null);
+
 /** True inside a Table cell, where Badges render as a status dot plus text. */
 export const InTableContext = createContext(false);

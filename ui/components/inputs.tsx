@@ -5,7 +5,7 @@ import { Icon } from "@/components/ui/icon";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { resolveIconName } from "../icons";
-import { CardDepthContext, NodeKeyContext, questionClosed, sentFor, useAnswers, useUiRuntime } from "../runtime";
+import { CardDepthContext, InNextMoveContext, NodeKeyContext, questionClosed, sentFor, useAnswers, useUiRuntime } from "../runtime";
 import {
   finiteNumber,
   formatNumber,
@@ -319,6 +319,33 @@ export function Checklist({ props }: { props: Props }) {
  * for a button that is not an open choice (links, copies, Set, or a closed
  * question); else whether it is the picked choice and how to toggle it.
  */
+/**
+ * Your next move's compact options, shared by Buttons, Radio and Plan: one
+ * bordered list, a row per option with a number chip, the text in 12 px on
+ * up to two lines.
+ */
+export const OPTION_LIST = "flex min-w-0 flex-col divide-y divide-border/60 overflow-hidden rounded-lg border border-border bg-card";
+export const OPTION_ROW =
+  "flex w-full min-w-0 cursor-pointer items-start gap-2 px-2.5 py-1.5 text-left transition-colors duration-150 hover:bg-state-hover disabled:cursor-default disabled:hover:bg-transparent";
+export const OPTION_CHIP =
+  "mt-px flex size-[18px] shrink-0 items-center justify-center rounded-[4px] border text-[11px] font-semibold tabular-nums transition-colors duration-150";
+export const OPTION_TEXT = "line-clamp-2 min-w-0 flex-1 text-xs leading-5 [overflow-wrap:anywhere]";
+
+/** An option's label as Your next move shows it: "what · why" keeps the why quieter. */
+export function OptionLabel({ text: label }: { text: string }) {
+  const split = label.indexOf(" · ");
+  if (split < 0) return <span className="font-medium text-foreground">{label}</span>;
+  return (
+    <>
+      <span className="font-medium text-foreground">{label.slice(0, split)}</span>
+      <span className="text-muted-foreground">{label.slice(split)}</span>
+    </>
+  );
+}
+
+/** A Button's number in Your next move's option list; null elsewhere. */
+const OptionRowContext = createContext<number | null>(null);
+
 const ChoiceContext = createContext<{ readonly pressed: boolean; toggle(text: string): void } | null | undefined>(undefined);
 
 /**
@@ -370,6 +397,54 @@ function ButtonView({ props }: { props: Props }) {
   const named = props.icon === undefined ? null : resolveIconName(text(props.icon));
   const icon = pressed ? "Check" : named === null || ACTION_GLYPHS.has(named) ? null : named;
   const others = actions.filter((action) => action.type !== "send");
+  const row = useContext(OptionRowContext);
+  const onClick = async () => {
+    setRunning(true);
+    try {
+      if (!picks) await run(others);
+      else {
+        if (!pressed && others.length > 0) await run(others);
+        choice.toggle(answers.join("\n"));
+      }
+    } finally {
+      setRunning(false);
+    }
+  };
+  if (row !== null) {
+    // One line of Your next move's option list: the number (filled for the recommended one), the label, what it does.
+    return (
+      <ActionHint hint={hint} align="end">
+        <button
+          type="button"
+          disabled={running || (!picks && others.length === 0)}
+          aria-busy={running || undefined}
+          aria-pressed={picks ? pressed : undefined}
+          title={label}
+          onClick={() => void onClick()}
+          className={cn(OPTION_ROW, FOCUS_RING, pressed && "bg-surface-recessed")}
+        >
+          <span
+            aria-hidden
+            className={cn(
+              OPTION_CHIP,
+              filled || pressed ? "border-transparent bg-primary text-primary-foreground" : "border-border bg-background text-muted-foreground",
+              destructive && !pressed && "border-destructive/40 text-destructive",
+            )}
+          >
+            {pressed ? <Icon name="Check" className="size-3" /> : row}
+          </span>
+          <span className={cn(OPTION_TEXT, destructive && "[&>span:first-child]:text-destructive")}>
+            <OptionLabel text={label} />
+          </span>
+          {glyph === null ? null : (
+            <span className="pt-0.5">
+              <ActionGlyph name={glyph} />
+            </span>
+          )}
+        </button>
+      </ActionHint>
+    );
+  }
   return (
     <ActionHint hint={hint}>
       <BaseButton
@@ -381,18 +456,7 @@ function ButtonView({ props }: { props: Props }) {
         aria-pressed={picks ? pressed : undefined}
         onPointerEnter={measure}
         onFocus={measure}
-        onClick={async () => {
-          setRunning(true);
-          try {
-            if (!picks) await run(others);
-            else {
-              if (!pressed && others.length > 0) await run(others);
-              choice.toggle(answers.join("\n"));
-            }
-          } finally {
-            setRunning(false);
-          }
-        }}
+        onClick={() => void onClick()}
         className={cn(
           "w-fit max-w-full gap-1.5 text-[13px]",
           !filled && "bg-background text-foreground",
@@ -555,6 +619,7 @@ function answerTexts(props: Props): string[] {
  */
 export function ButtonGroup({ buttons, question: given }: { buttons: readonly GroupedButton[]; question?: string }) {
   const { staged, sent, stage } = useAnswers();
+  const inNextMove = useContext(InNextMoveContext);
   const question = given ?? `buttons:${buttons[0]?.key ?? ""}`;
   const texts = buttons.map(({ props }) => answerTexts(props));
   const choice = texts.map((answers) => answers.length > 0);
@@ -576,7 +641,7 @@ export function ButtonGroup({ buttons, question: given }: { buttons: readonly Gr
     <div data-button-group="" data-genui-question={choice.some(Boolean) ? question : undefined} className="flex min-w-0 flex-col gap-2">
       {sentHere ? <SentLine text={answered.text} /> : null}
       {shown ? (
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <div className={inNextMove ? OPTION_LIST : "flex min-w-0 flex-wrap items-center gap-2"}>
           {buttons.map((button, index) => {
             const leaving = choice[index] && closed;
             if (leaving && gone) return null;
@@ -600,7 +665,7 @@ export function ButtonGroup({ buttons, question: given }: { buttons: readonly Gr
                       : null
                   }
                 >
-                  {button.element}
+                  <OptionRowContext value={inNextMove ? index + 1 : null}>{button.element}</OptionRowContext>
                 </ChoiceContext>
               </div>
             );

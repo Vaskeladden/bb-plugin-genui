@@ -67,6 +67,7 @@ const { sdk, rpc, scope } = vi.hoisted(() => {
   const reports: Record<string, { copyId: string; at: number; text: string }> = {
     copied: { copyId: "thr_copy1", at: Date.UTC(2026, 10, 26, 21, 40), text: '**Goal:** Ship\n\n```ui\nCard("Ship it?", [Button("shipit · merge"), Button("Wait")])\n```' },
   };
+  threads.plan = [user("plan", 1, "What next?"), reply("plan", 1, 'Two steps:\n\n```ui\nCard("Path forward", [Plan([{title: "Merge it"}, {title: "Archive the helper", detail: "its work is merged"}])])\n```')];
   threads.copied = [user("copied", 1, "Plan the cache"), reply("copied", 1, `Which one?\n\n${ask}`)];
   // One client, as BB hands out: a new one per render would read again on every render.
   const rpc = { call: (_method: string, { threadId }: { threadId: string }) => Promise.resolve(reports[threadId] ?? null) };
@@ -97,6 +98,9 @@ async function show(threadId: string | null, running = false): Promise<void> {
   // The outline, then the timeline's pages, then the blocks.
   for (let turn = 0; turn < 5; turn++) await act(async () => {});
 }
+
+/** An option's label: a row in the box shows its number before it (aria-hidden), and carries the label as its title. */
+const optionLabel = (button: Element): string | null => button.getAttribute("title") ?? button.textContent;
 
 const banner = (): HTMLElement | null => container.querySelector("[data-genui-open-questions]");
 
@@ -147,7 +151,7 @@ describe("OpenQuestionsBanner", () => {
   it("shows a question a machine message pushed up the thread, as the reply's own block", async () => {
     await show("pushed");
     expect(banner()?.textContent).toContain("Your next move");
-    expect([...container.querySelectorAll("button")].map((button) => button.textContent)).toEqual(expect.arrayContaining(["Use in memory", "Use Redis"]));
+    expect([...container.querySelectorAll("button")].map(optionLabel)).toEqual(expect.arrayContaining(["Use in memory", "Use Redis"]));
     expect(container.querySelector('[data-genui-renderer="composer"] button:disabled')).toBeNull();
     expect(sdk.threads.timeline).toHaveBeenCalledTimes(2);
     expect(sdk.threads.timeline).toHaveBeenLastCalledWith(expect.objectContaining({ threadId: "pushed", segmentLimit: "2", beforeAnchorId: "older", beforeAnchorSeq: "4" }));
@@ -155,14 +159,14 @@ describe("OpenQuestionsBanner", () => {
 
   it("shows only the newest reply that asks", async () => {
     await show("twice");
-    const labels = [...container.querySelectorAll('[data-genui-renderer="composer"] button')].map((button) => button.textContent);
+    const labels = [...container.querySelectorAll('[data-genui-renderer="composer"] button')].map(optionLabel);
     expect(labels).toEqual(expect.arrayContaining(["Small", "Large"]));
     expect(labels).not.toContain("Use Redis");
   });
 
   it("shows the newest turn's question once the turn has finished", async () => {
     await show("newest");
-    const labels = [...container.querySelectorAll('[data-genui-renderer="composer"] button')].map((button) => button.textContent);
+    const labels = [...container.querySelectorAll('[data-genui-renderer="composer"] button')].map(optionLabel);
     expect(labels).toEqual(expect.arrayContaining(["Use in memory", "Use Redis"]));
   });
 
@@ -219,7 +223,7 @@ describe("OpenQuestionsBanner", () => {
 
   it("shows the questions of a background Status copy's report before the thread's own", async () => {
     await show("copied");
-    const labels = [...container.querySelectorAll('[data-genui-renderer="composer"] button')].map((button) => button.textContent);
+    const labels = [...container.querySelectorAll('[data-genui-renderer="composer"] button')].map(optionLabel);
     expect(labels).toEqual(expect.arrayContaining(["shipit · merge", "Wait"]));
     expect(labels).not.toContain("Use Redis");
   });
@@ -255,8 +259,16 @@ describe("OpenQuestionsBanner", () => {
 
   it("sends a pick at once, without staging it in the message field", async () => {
     await show("twice");
-    const large = [...container.querySelectorAll<HTMLButtonElement>('[data-genui-renderer="composer"] button')].find((button) => button.textContent === "Large");
+    const large = [...container.querySelectorAll<HTMLButtonElement>('[data-genui-renderer="composer"] button')].find((button) => optionLabel(button) === "Large");
     await act(async () => large?.click());
     expect(sdk.threads.send).toHaveBeenCalledWith(expect.objectContaining({ threadId: "twice", input: [expect.objectContaining({ type: "text", text: "Large" })] }));
+  });
+
+  it("puts a plan's Go at the end of its title line", async () => {
+    await show("plan");
+    const title = [...container.querySelectorAll('[data-genui-renderer="composer"] h3')].find((heading) => heading.textContent === "Path forward");
+    const go = title?.parentElement?.parentElement?.querySelector("button");
+    expect(go?.textContent).toBe("Go");
+    expect([...container.querySelectorAll('[role="checkbox"]')].map(optionLabel)).toEqual(["Merge it", "Archive the helper · its work is merged"]);
   });
 });

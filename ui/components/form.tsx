@@ -3,7 +3,7 @@ import { formFields } from "../../core/form";
 import { Button as BaseButton } from "@/components/ui/button";
 import { deferAnswer, flushAnswers } from "../answerSheet";
 import { RenderNodes } from "../render";
-import { NodeKeyContext, questionClosed, sentFor, useAnswers, UiRuntimeContext, useUiRuntime, type UiRuntime } from "../runtime";
+import { InNextMoveContext, NodeKeyContext, questionClosed, sentFor, useAnswers, UiRuntimeContext, useUiRuntime, type UiRuntime } from "../runtime";
 import { nodes, type Props } from "../values";
 import { actionIntent } from "./action-logic";
 import { ActionGlyph, ActionHint, InMessageLine, SentLine } from "./inputs";
@@ -29,6 +29,7 @@ const TYPING_PAUSE_MS = 300;
 export function Form({ props }: { props: Props }) {
   const runtime = useUiRuntime();
   const { staged, sent, target, stage } = useAnswers();
+  const inNextMove = useContext(InNextMoveContext);
   const question = useContext(NodeKeyContext);
   const fields = formFields({ kind: "node", type: "Form", key: question, props });
   const message = fields.map((field) => field.line).join("\n");
@@ -91,7 +92,7 @@ export function Form({ props }: { props: Props }) {
       data-genui-question={question}
       disabled={sending || closed}
       onBlur={flushAnswers}
-      className={`m-0 flex min-w-0 flex-col gap-4 border-0 p-0 ${READ_ONLY}`}
+      className={`m-0 flex min-w-0 flex-col ${inNextMove ? "gap-2.5" : "gap-4"} border-0 p-0 ${READ_ONLY}`}
     >
       <UiRuntimeContext value={inner}>
         <RenderNodes nodes={nodes(props.children)} />
@@ -111,7 +112,7 @@ export function Form({ props }: { props: Props }) {
               await stage(question, { text: message, selection: true });
               setSending(false);
             }}
-            className="w-fit max-w-full gap-1.5 text-[13px]"
+            className={inNextMove ? "h-7 w-fit max-w-full gap-1.5 self-end px-3 text-xs font-semibold" : "w-fit max-w-full gap-1.5 text-[13px]"}
           >
             Send
             <ActionGlyph name="Sent" />
