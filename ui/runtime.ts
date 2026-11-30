@@ -178,7 +178,7 @@ export const CardDepthContext = createContext(0);
 /**
  * True inside Your next move above the message field: the box is already the
  * frame, so the outermost Card draws flat (no border, no padding, a small
- * title) to keep the box as small as it can be.
+ * title) to keep the box as small as it can be. A pick there sends at once.
  */
 export const InNextMoveContext = createContext(false);
 

@@ -274,8 +274,8 @@ export function LiveUi({
 /**
  * A block's questions on its thread's answer sheet (ui/answerSheet.ts),
  * for ```ui blocks and apps alike: a pick is staged into the composer's
- * draft, sent at once only when the thread has no composer on screen, and
- * shown as a preview in the gallery. `position` places a question within
+ * draft, sent at once in Your next move or when the thread has no composer
+ * on screen, and shown as a preview in the gallery. `position` places a question within
  * its block.
  */
 export function useBlockAnswerTarget(
@@ -286,7 +286,9 @@ export function useBlockAnswerTarget(
 ): Answers {
   const sheet = target.kind === "thread" ? sheetFor(target.threadId) : GALLERY_SHEET;
   const block = useBlockAnswers(sheet, stateKey);
-  const mode: Answers["target"] = target.kind === "gallery" ? "gallery" : block.composer ? "composer" : "direct";
+  // Your next move answers in one tap: a pick there is the user's message.
+  const inNextMove = useContext(InNextMoveContext);
+  const mode: Answers["target"] = target.kind === "gallery" ? "gallery" : block.composer && !inNextMove ? "composer" : "direct";
   // A later user message after a draft emptied with this block's answers in it: they were sent.
   useEffect(() => {
     if (superseded) sheet.supersede(stateKey);
