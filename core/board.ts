@@ -47,9 +47,33 @@ export const MAX_BOARD_TITLE_CHARS = 80;
 export const MAX_BOARD_VERSIONS = 30;
 
 /**
+ * Whether a version was published before the thread's context was last
+ * cleared. `clearedAt` is that clear's time in epoch milliseconds; null when
+ * the thread was never cleared (or its clear could not be read).
+ */
+export function predatesClear(version: BoardVersion, clearedAt: number | null): boolean {
+  return clearedAt !== null && version.at < clearedAt;
+}
+
+/**
+ * The version a thread's board shows as current: its newest, or null when it
+ * has none or the newest predates the thread's latest clear. After a clear the
+ * board starts over from the work since; the older versions stay in the
+ * history, reachable by id.
+ */
+export function currentVersion(versions: readonly BoardVersion[], clearedAt: number | null): BoardVersion | null {
+  const newest = versions.at(-1);
+  return newest === undefined || predatesClear(newest, clearedAt) ? null : newest;
+}
+
+/** What `bb genui board` says instead of printing a board from before the thread's latest clear as current. */
+export const CLEARED_SINCE_BOARD = "This thread was cleared after its last board; no board since. Make a new one from the work since the clear.";
+
+/**
  * The thread's versions, oldest first, after publishing one more, and the ids
- * that fell out of the history. An update joins the newest version's board and
- * keeps its title unless one is given; the first version of a thread, or mode
+ * that fell out of the history. An update joins the current version's board
+ * (`currentVersion`) and keeps its title unless one is given; the first
+ * version of a thread, the first after its latest clear (`clearedAt`), or mode
  * "new", starts a board. A full history drops its oldest kind "update" first,
  * so the frequent small updates never push the Ultrastatus reports out.
  */
@@ -62,14 +86,16 @@ export function withVersion(
     readonly kind: BoardKind;
     readonly at: number;
     readonly chat: number | null;
+    /** When the thread's context was last cleared, in epoch milliseconds; null or absent when never. */
+    readonly clearedAt?: number | null;
   },
 ): { readonly versions: BoardVersion[]; readonly added: BoardVersion; readonly dropped: string[] } {
-  const newest = versions.at(-1);
-  const joins = published.mode === "update" && newest !== undefined;
+  const current = currentVersion(versions, published.clearedAt ?? null);
+  const joins = published.mode === "update" && current !== null;
   const added: BoardVersion = {
     id: published.id,
-    board: joins ? newest.board : published.id,
-    title: published.title ?? (joins ? newest.title : DEFAULT_BOARD_TITLE),
+    board: joins ? current.board : published.id,
+    title: published.title ?? (joins ? current.title : DEFAULT_BOARD_TITLE),
     at: published.at,
     chat: published.chat,
     kind: published.kind,

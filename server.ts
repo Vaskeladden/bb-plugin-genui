@@ -20,7 +20,9 @@
 //   puts a checked report in the thread's side panel, as a new version of the
 //   board there or as a new board; `bb genui board` prints the current one.
 //   A thread that has a board tells its agent to keep it current (kind
-//   "update", which never counts as an Ultrastatus).
+//   "update", which never counts as an Ultrastatus). After the thread's
+//   context is cleared, its next board starts over (core/board.ts,
+//   currentVersion); the boards from before stay in the history.
 import { cliCommand, defineCli, defineRpcContract, PluginCliError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
@@ -44,10 +46,13 @@ import {
   CHAT_MESSAGE_EVENTS,
   chatLink,
   chatMessage,
+  CLEARED_SINCE_BOARD,
+  currentVersion,
   MAX_BOARD_CHARS,
   MAX_BOARD_TITLE_CHARS,
   MAX_BOARD_VERSIONS,
   kindOf,
+  predatesClear,
   versionNumber,
   type BoardKind,
   type BoardMode,
@@ -76,6 +81,8 @@ import {
   BOARD_BY_COPY_INSTRUCTIONS,
   BOARD_COPY_REQUEST,
   BOARD_LAYOUT,
+  BOARD_RESTART_INSTRUCTIONS,
+  BOARD_RESTART_REQUEST,
   BOARD_START_INSTRUCTIONS,
   BOARD_START_REQUEST,
   BOARD_UPKEEP_INSTRUCTIONS,
@@ -256,12 +263,15 @@ export const rpcContract = defineRpcContract({
   },
   // The thread's status boards: every version kept, oldest first, and the text
   // of the one asked for (`id` null: the newest). `shown` is null when the
-  // thread has no board, or no such version.
+  // thread has no board, or no such version. `clearedAt` is set when the
+  // thread's context was cleared after its newest version (epoch ms): that
+  // board is from before the clear and is no longer current.
   board_get: {
     input: z.object({ threadId: projectThread, id: z.string().min(1).max(64).nullable() }),
     output: z.object({
       versions: z.array(z.custom<BoardVersion>()),
       shown: z.object({ id: z.string(), content: z.string() }).nullable(),
+      clearedAt: z.number().nullable(),
       // The background copy working on this thread's board now, if any: the tab shows it as running.
       copy: z.object({ purpose: z.enum(COPY_PURPOSES), since: z.number() }).nullable(),
     }),
@@ -370,6 +380,39 @@ export default async function plugin(bb: BbPluginApi) {
     (cause: unknown) => bb.log.warn(`board: could not list the threads with a board: ${cause instanceof Error ? cause.message : String(cause)}`),
   );
   /**
+   * Threads whose newest board predates their latest context clear, as last
+   * read (board_get, board_start, `bb genui board`; a publish takes a thread
+   * off). Their sessions are told to make a new board. Like boardThreads it is
+   * kept for the synchronous contributeInstructions; a clear nobody read yet
+   * leaves a thread on the upkeep section, where `bb genui board` then says
+   * the board is from before the clear.
+   */
+  const boardsBeforeClear = new Set<string>();
+  /**
+   * When the thread's context was last cleared (the `thread/context/cleared`
+   * event): its time in epoch ms and its event seq. Null when it never was,
+   * or its events can't be read: the board then behaves as before clears.
+   */
+  async function latestClear(threadId: string): Promise<{ at: number; seq: number } | null> {
+    try {
+      const events = await bb.sdk.threads.events.list({ threadId, order: "desc", limit: "1", types: ["thread/context/cleared"] });
+      const clear = events.find((event) => event.type === "thread/context/cleared");
+      return clear === undefined ? null : { at: clear.createdAt, seq: clear.seq };
+    } catch (cause) {
+      bb.log.warn(`board: could not read when ${threadId} was last cleared: ${cause instanceof Error ? cause.message : String(cause)}`);
+      return null;
+    }
+  }
+  /** The thread's versions and the time of its latest clear when that is after its newest version (null otherwise); notes the result for the instructions. */
+  async function boardState(threadId: string): Promise<{ versions: BoardVersion[]; clearedAt: number | null; clear: { at: number; seq: number } | null }> {
+    const [versions, clear] = await Promise.all([boards.versions(threadId), latestClear(threadId)]);
+    const newest = versions.at(-1);
+    const before = newest !== undefined && predatesClear(newest, clear?.at ?? null);
+    if (before) boardsBeforeClear.add(threadId);
+    else boardsBeforeClear.delete(threadId);
+    return { versions, clearedAt: before ? clear!.at : null, clear };
+  }
+  /**
    * The chat message a board published now comes after, so an answer picked on
    * it later can link to where the chat stood. Null when the thread's newest
    * events hold no message or can't be read: the board is published either
@@ -410,8 +453,11 @@ export default async function plugin(bb: BbPluginApi) {
         text: `Nothing was stored: ${failures.length} block${failures.length === 1 ? "" : "s"} failed the check. Fix and publish again.\n\n${failures.join("\n\n")}`,
       };
     }
-    const { added, versions } = await boards.publish(threadId, { content, title, mode, kind, chat: await newestChatMessage(threadId) });
+    // An update after the thread's latest clear starts a new board: the old one is from before it.
+    const [chat, clear] = await Promise.all([newestChatMessage(threadId), latestClear(threadId)]);
+    const { added, versions } = await boards.publish(threadId, { content, title, mode, kind, chat, clearedAt: clear?.at ?? null });
     boardThreads.add(threadId);
+    boardsBeforeClear.delete(threadId);
     const what = kind === "ultrastatus" ? "an Ultrastatus" : "an update (not checked again)";
     const keep = copies.canCopy(threadId)
       ? "A background copy keeps it current after your turns, at most every 10 minutes; don't publish it again yourself unless the user asks."
@@ -512,7 +558,8 @@ export default async function plugin(bb: BbPluginApi) {
     if (!personThreads.has(threadId)) return null;
     // A background copy updates the board after a turn, at most every 10 minutes; a thread that can't be forked keeps its board itself.
     if (copies.canCopy(threadId)) return `${CODE_WORK_INSTRUCTIONS}\n\n${BOARD_BY_COPY_INSTRUCTIONS}`;
-    return `${CODE_WORK_INSTRUCTIONS}\n\n${boardThreads.has(threadId) ? BOARD_UPKEEP_INSTRUCTIONS : BOARD_START_INSTRUCTIONS}`;
+    const board = !boardThreads.has(threadId) ? BOARD_START_INSTRUCTIONS : boardsBeforeClear.has(threadId) ? BOARD_RESTART_INSTRUCTIONS : BOARD_UPKEEP_INSTRUCTIONS;
+    return `${CODE_WORK_INSTRUCTIONS}\n\n${board}`;
   });
 
   bb.rpc.register(rpcContract, {
@@ -565,15 +612,20 @@ export default async function plugin(bb: BbPluginApi) {
     project_environments: ({ threadId }) => environments.environments(threadId, false),
     project_environment: ({ threadId, environmentId }) => environments.environment(threadId, environmentId),
     async board_get({ threadId, id }) {
-      const versions = await boards.versions(threadId);
+      const { versions, clearedAt } = await boardState(threadId);
       const shownId = id ?? versions.at(-1)?.id ?? null;
       const content = shownId === null ? null : await boards.content(threadId, shownId);
-      return { versions, shown: shownId === null || content === null ? null : { id: shownId, content }, copy: copies.activeFor(threadId) };
+      return { versions, shown: shownId === null || content === null ? null : { id: shownId, content }, clearedAt, copy: copies.activeFor(threadId) };
     },
     async board_start({ threadId, force }) {
-      if ((await boards.versions(threadId)).length > 0) return { status: "has-board" as const };
+      const { versions, clear } = await boardState(threadId);
+      if (currentVersion(versions, clear?.at ?? null) !== null) return { status: "has-board" as const };
+      // Asked once per thread, and once more after each clear that left its board behind.
       const askedKey = `boardStart:${threadId}`;
-      if (!force && (await bb.storage.kv.get(askedKey)) !== undefined) return { status: "already-asked" as const };
+      const askedBefore = await bb.storage.kv.get(askedKey);
+      const askedAt = z.object({ at: z.number() }).safeParse(askedBefore);
+      const askedSinceClear = clear === null || !askedAt.success || askedAt.data.at >= clear.at;
+      if (!force && askedBefore !== undefined && askedSinceClear) return { status: "already-asked" as const };
       try {
         const thread = await bb.sdk.threads.get({ threadId });
         if (thread.archivedAt !== null) return { status: "archived" as const };
@@ -581,11 +633,14 @@ export default async function plugin(bb: BbPluginApi) {
         // makes or keeps its board before the turn ends, as its instructions say.
         const byCopy = copies.canCopy(threadId);
         if (!byCopy && !force && thread.status !== "idle") return { status: "busy" as const };
-        if ((await newestChatMessage(threadId)) === null) return { status: "no-history" as const };
+        // After a clear, only messages since it count: the board covers the work since the clear.
+        const message = await newestChatMessage(threadId);
+        if (message === null || (clear !== null && message < clear.seq)) return { status: "no-history" as const };
         const copy = byCopy ? await copies.run(threadId, BOARD_COPY_REQUEST, "board") : null;
         if (copy?.ok !== true) {
           if (!force && thread.status !== "idle") return { status: "busy" as const };
-          await bb.sdk.threads.send({ threadId, mode: "queue-if-active", input: [{ type: "text", text: BOARD_START_REQUEST, mentions: [] }] });
+          const text = versions.length > 0 ? BOARD_RESTART_REQUEST : BOARD_START_REQUEST;
+          await bb.sdk.threads.send({ threadId, mode: "queue-if-active", input: [{ type: "text", text, mentions: [] }] });
         }
         await bb.storage.kv.set(askedKey, { at: Date.now() });
         return { status: "asked" as const };
@@ -667,10 +722,17 @@ export default async function plugin(bb: BbPluginApi) {
                 hint: "Pass a thread ID: bb genui board thr_…",
               });
             }
-            const versions = await boards.versions(threadId);
+            const { versions, clearedAt } = await boardState(threadId);
             const newest = versions.at(-1);
             if (newest === undefined) throw new PluginCliError(`thread ${threadId} has no status board yet`, { code: "no_board" });
             const asked = input.options.version;
+            // A board from before the thread's latest clear is not current: say so, and leave it reachable by id.
+            if (asked === undefined && clearedAt !== null) {
+              throw new PluginCliError(CLEARED_SINCE_BOARD, {
+                code: "cleared_since_board",
+                hint: `Cleared ${new Date(clearedAt).toISOString()}. The board from before stays in the history: bb genui board --version ${newest.id}`,
+              });
+            }
             const shown = asked === undefined ? newest : versions.find((candidate) => candidate.id === asked);
             const content = shown === undefined ? null : await boards.content(threadId, shown.id);
             if (shown === undefined || content === null) {

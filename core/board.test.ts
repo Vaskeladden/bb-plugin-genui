@@ -6,9 +6,11 @@ import {
   boardSignal,
   chatLink,
   chatMessage,
+  currentVersion,
   kindOf,
   lastUltrastatus,
   MAX_BOARD_VERSIONS,
+  predatesClear,
   versionNumber,
   withVersion,
   type BoardKind,
@@ -99,6 +101,38 @@ describe("a board's versions", () => {
     expect(lastUltrastatus(versions, byId("c"))?.id).toBe("a");
     expect(lastUltrastatus(versions, byId("a"))?.id).toBe("a");
     expect(lastUltrastatus(versions, byId("d"))).toBeNull();
+  });
+});
+
+describe("a board after the thread's context is cleared", () => {
+  const launch = (at: number): BoardVersion => ({ id: `v${at}`, board: "v1000", title: "Launch", at, chat: null, kind: "update" });
+
+  it("has no current board when the newest version predates the clear", () => {
+    const versions = [launch(1000), launch(2000)];
+    expect(currentVersion(versions, null)?.id).toBe("v2000");
+    expect(currentVersion(versions, 1500)?.id).toBe("v2000");
+    // A version published at the clear's own millisecond counts as after it.
+    expect(currentVersion(versions, 2000)?.id).toBe("v2000");
+    expect(currentVersion(versions, 2001)).toBeNull();
+    expect(currentVersion([], 2001)).toBeNull();
+    expect(predatesClear(launch(1000), 1500)).toBe(true);
+    expect(predatesClear(launch(1000), null)).toBe(false);
+  });
+
+  it("starts a new board on an update after the clear and leaves the old one in the history", () => {
+    const before = [launch(1000), { ...launch(2000), board: "v1000" }];
+    const next = withVersion(before, { id: "c", title: null, mode: "update", kind: "update", at: 4000, chat: null, clearedAt: 3000 });
+    expect(next.added).toMatchObject({ id: "c", board: "c", title: "Status" });
+    expect(next.versions.map(({ id }) => id)).toEqual(["v1000", "v2000", "c"]);
+    expect(versionNumber(next.versions, "c")).toBe(1);
+    // The update after that joins the new board.
+    const after = withVersion(next.versions, { id: "d", title: null, mode: "update", kind: "update", at: 5000, chat: null, clearedAt: 3000 });
+    expect(after.added).toMatchObject({ board: "c", title: "Status" });
+  });
+
+  it("joins the board as before when it was published after the clear", () => {
+    const next = withVersion([launch(4000)], { id: "c", title: null, mode: "update", kind: "update", at: 5000, chat: null, clearedAt: 3000 });
+    expect(next.added).toMatchObject({ board: "v1000", title: "Launch" });
   });
 });
 

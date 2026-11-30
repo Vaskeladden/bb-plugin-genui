@@ -27,10 +27,13 @@ export interface BoardStore {
   threads(): Promise<string[]>;
   /** A version's text; null when the thread has no such version. */
   content(threadId: string, id: string): Promise<string | null>;
-  /** Stores a version, drops the ones that fell out of the history, and announces it. `chat` is the chat message it comes after. */
+  /**
+   * Stores a version, drops the ones that fell out of the history, and announces it. `chat` is the chat message it comes after;
+   * `clearedAt` when the thread's context was last cleared (an update after it starts a new board).
+   */
   publish(
     threadId: string,
-    published: { content: string; title: string | null; mode: BoardMode; kind: BoardKind; chat: number | null },
+    published: { content: string; title: string | null; mode: BoardMode; kind: BoardKind; chat: number | null; clearedAt: number | null },
   ): Promise<{ added: BoardVersion; versions: BoardVersion[] }>;
 }
 
@@ -54,8 +57,8 @@ export function createBoardStore(bb: Pick<BbPluginApi, "storage" | "realtime">, 
       const parsed = contentSchema.safeParse(await bb.storage.kv.get(contentKey(threadId, id)));
       return parsed.success ? parsed.data.content : null;
     },
-    async publish(threadId, { content, title, mode, kind, chat }) {
-      const next = withVersion(await versions(threadId), { id: randomUUID().slice(0, 8), title, mode, kind, at: now(), chat });
+    async publish(threadId, { content, title, mode, kind, chat, clearedAt }) {
+      const next = withVersion(await versions(threadId), { id: randomUUID().slice(0, 8), title, mode, kind, at: now(), chat, clearedAt });
       // The text first: a version in the list always has its text.
       await bb.storage.kv.set(contentKey(threadId, next.added.id), { content });
       await bb.storage.kv.set(listKey(threadId), next.versions);
