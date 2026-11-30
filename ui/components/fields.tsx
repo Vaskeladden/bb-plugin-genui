@@ -2,6 +2,7 @@
 // editable string list, a growing text area, a date field and star ratings.
 // Each writes its `$state` binding; the rules live in fieldLogic.ts.
 import {
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -13,7 +14,7 @@ import {
 import type { Value } from "../../core/types";
 import { Button as BaseButton } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { useUiRuntime } from "../runtime";
+import { InNextMoveContext, useUiRuntime } from "../runtime";
 import { ACCENT, isBinding, list, optionalText, text, type Props } from "../values";
 import { ErrorLine } from "./display";
 import {
@@ -31,7 +32,7 @@ import {
   stepRange,
   stepperValue,
 } from "./fieldLogic";
-import { CAPTION, FIELD, FOCUS_RING } from "./inputs";
+import { CAPTION, FIELD, FOCUS_RING, OPTION_CHIP, OPTION_LIST, OPTION_ROW, OPTION_TEXT } from "./inputs";
 import { RISE, useEntrance } from "./motion";
 
 /** A 16px stroke glyph in currentColor; host icon names are not guaranteed. */
@@ -182,6 +183,7 @@ const RADIO_KEYS: Readonly<Record<string, number>> = { ArrowDown: 1, ArrowRight:
 
 export function Radio({ props }: { props: Props }) {
   const { setValue } = useUiRuntime();
+  const inNextMove = useContext(InNextMoveContext);
   const labelId = useId();
   const group = useRef<HTMLDivElement>(null);
   const binding = props.value;
@@ -214,10 +216,35 @@ export function Radio({ props }: { props: Props }) {
         aria-labelledby={label === null ? undefined : labelId}
         aria-label={label === null ? binding.name : undefined}
         onKeyDown={onKeyDown}
-        className="-mx-1.5 flex min-w-0 flex-col"
+        className={inNextMove ? OPTION_LIST : "-mx-1.5 flex min-w-0 flex-col"}
       >
         {options.map((option, index) => {
           const checked = index === selected;
+          // Your next move: a numbered line like a Plan's step, filled when picked.
+          if (inNextMove) {
+            return (
+              <button
+                key={index}
+                type="button"
+                role="radio"
+                aria-checked={checked}
+                tabIndex={index === focusable ? 0 : -1}
+                onClick={() => setValue(binding.name, option.value)}
+                className={cn(OPTION_ROW, FOCUS_RING, checked && "bg-surface-recessed")}
+              >
+                <span
+                  aria-hidden
+                  className={cn(OPTION_CHIP, checked ? "border-transparent bg-primary text-primary-foreground" : "border-border bg-background text-muted-foreground")}
+                >
+                  {index + 1}
+                </span>
+                <span className={OPTION_TEXT}>
+                  <span className="font-medium text-foreground">{itemText(option.value)}</span>
+                  {option.detail === null ? null : <span className="text-muted-foreground"> · {option.detail}</span>}
+                </span>
+              </button>
+            );
+          }
           return (
             <button
               // Options are positional; the same value may repeat.

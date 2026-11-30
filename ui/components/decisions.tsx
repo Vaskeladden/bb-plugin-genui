@@ -4,6 +4,7 @@
 // them and keeps what the user changes (checks, weights, edited numbers)
 // with usePersistedState, so it survives BB remounting the row.
 import { useContext, useEffect, useId, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import { Button as BaseButton } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -40,13 +41,13 @@ import {
   type TaskEstimate,
 } from "../../core/decisions";
 import type { Value } from "../../core/types";
-import { NodeKeyContext, questionClosed, sentFor, useAnswers, useUiRuntime } from "../runtime";
+import { CardActionsContext, NodeKeyContext, questionClosed, sentFor, useAnswers, useUiRuntime } from "../runtime";
 import { propsKey, usePersistedState } from "../usePersistedState";
 import { formatNumber, TONE_PILL, type Props, type Tone } from "../values";
 import { actionIntent, sendEffect } from "./action-logic";
 import { niceScale } from "./chartMath";
 import { ErrorLine } from "./display";
-import { ActionHint, Button, ButtonGroup, CAPTION, FIELD, FOCUS_RING, InMessageLine, SentLine } from "./inputs";
+import { ActionHint, Button, ButtonGroup, CAPTION, FIELD, FOCUS_RING, InMessageLine, OPTION_CHIP, OPTION_LIST, OPTION_ROW, OPTION_TEXT, SentLine } from "./inputs";
 import { RISE, useEntrance } from "./motion";
 import { ICON_BUTTON, Panel, QuietLine, ShowAll } from "./projectKit";
 
@@ -147,15 +148,12 @@ function PlanRow({
         disabled={frozen}
         onClick={onToggle}
         title={detail === null ? step.title : `${step.title} · ${detail}`}
-        className={cn(
-          "flex w-full min-w-0 cursor-pointer items-start gap-2 px-2.5 py-1.5 text-left transition-colors duration-150 hover:bg-state-hover disabled:cursor-default disabled:hover:bg-transparent",
-          FOCUS_RING,
-        )}
+        className={cn(OPTION_ROW, FOCUS_RING)}
       >
         <span
           aria-hidden
           className={cn(
-            "mt-px flex size-[18px] shrink-0 items-center justify-center rounded-[4px] border text-[11px] font-semibold tabular-nums transition-colors duration-150",
+            OPTION_CHIP,
             checked ? "border-transparent bg-primary text-primary-foreground" : "border-border bg-background text-muted-foreground",
             frozen && "opacity-70",
           )}
@@ -164,7 +162,7 @@ function PlanRow({
         </span>
         <span
           className={cn(
-            "line-clamp-2 min-w-0 flex-1 text-xs leading-5 [overflow-wrap:anywhere]",
+            OPTION_TEXT,
             !checked && "text-muted-foreground line-through decoration-muted-foreground/60",
           )}
         >
@@ -215,6 +213,7 @@ export function Plan({ props }: { props: Props }) {
   const { superseded } = useUiRuntime();
   const { staged, sent, target, stage } = useAnswers();
   const question = useContext(NodeKeyContext);
+  const titleSlot = useContext(CardActionsContext);
   const read = readPlan(props.steps);
   const [state, setState] = usePersistedState(`${propsKey(props.steps ?? null)}:plan`, PLAN_INITIAL, acceptPlanState);
   const [sending, setSending] = useState(false);
@@ -265,9 +264,29 @@ export function Plan({ props }: { props: Props }) {
     await stage(question, approved ? null : { text: message, selection: true });
     setSending(false);
   };
+  // The hint quotes what Go puts in the message.
+  const go = (
+    <ActionHint hint={actionIntent([{ kind: "action", type: "send", text: message }], { send: sendEffect(target, true, approved), shown: message }).hint}>
+      <BaseButton
+        type="button"
+        size="sm"
+        variant={approved ? "outline" : "default"}
+        disabled={sending || message === ""}
+        aria-busy={sending || undefined}
+        aria-pressed={target === "direct" ? undefined : approved}
+        onClick={() => void approve()}
+        className={cn("h-7 w-fit max-w-full gap-1.5 px-3 text-xs font-semibold", approved && "border-transparent bg-surface-recessed text-foreground ring-2 ring-[var(--color-timeline-accent,var(--primary))] ring-offset-1 ring-offset-background")}
+      >
+        {approved ? <Icon name="Check" aria-hidden className="size-3.5 shrink-0" /> : null}
+        <span className="truncate">{goLabel(checked)}</span>
+      </BaseButton>
+    </ActionHint>
+  );
+  // In Your next move with nothing to say beside it, Go sits at the end of the Card's title line.
+  const goOnTitle = titleSlot !== null && summary.length === 0 && message !== "" && !approved;
   return (
     <section aria-label="Plan" className="flex min-w-0 flex-col gap-1.5 text-foreground">
-      <ol aria-label="Steps" className="m-0 flex min-w-0 list-none flex-col divide-y divide-border/60 overflow-hidden rounded-lg border border-border bg-card p-0">
+      <ol aria-label="Steps" className={cn(OPTION_LIST, "m-0 list-none p-0")}>
         {shown.map((step, index) => (
           <PlanRow key={index} step={step} index={index} checked={checked[index]} frozen={frozen} onToggle={() => toggle(index)} />
         ))}
@@ -278,27 +297,14 @@ export function Plan({ props }: { props: Props }) {
         <div className="px-1 [&_.truncate]:whitespace-normal [&_p]:items-start [&_svg]:mt-1">
           <SentLine text={answered.question !== null || answered.text === message ? answered.text : null} />
         </div>
-      ) : closed ? null : (
+      ) : closed ? null : goOnTitle && titleSlot !== null ? (
+        createPortal(<div data-genui-question={question}>{go}</div>, titleSlot)
+      ) : (
         <div data-genui-question={question} className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 px-0.5">
           <span aria-live="polite" className="min-w-0 flex-1 basis-40 text-[11px] leading-4 text-muted-foreground [overflow-wrap:anywhere]">
             {approved ? <InMessageLine /> : message === "" ? "Tick a step to go." : summary.join(" · ")}
           </span>
-          {/* The hint quotes what Go puts in the message. */}
-          <ActionHint hint={actionIntent([{ kind: "action", type: "send", text: message }], { send: sendEffect(target, true, approved), shown: message }).hint}>
-            <BaseButton
-              type="button"
-              size="sm"
-              variant={approved ? "outline" : "default"}
-              disabled={sending || message === ""}
-              aria-busy={sending || undefined}
-              aria-pressed={target === "direct" ? undefined : approved}
-              onClick={() => void approve()}
-              className={cn("h-7 w-fit max-w-full gap-1.5 px-3 text-xs font-semibold", approved && "border-transparent bg-surface-recessed text-foreground ring-2 ring-[var(--color-timeline-accent,var(--primary))] ring-offset-1 ring-offset-background")}
-            >
-              {approved ? <Icon name="Check" aria-hidden className="size-3.5 shrink-0" /> : null}
-              <span className="truncate">{goLabel(checked)}</span>
-            </BaseButton>
-          </ActionHint>
+          {go}
         </div>
       )}
     </section>
