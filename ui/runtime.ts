@@ -183,6 +183,13 @@ export const CardDepthContext = createContext(0);
 export const InNextMoveContext = createContext(false);
 
 /**
+ * True when Your next move holds more than one question: a pick there is
+ * staged in the user's message like a reply's, and the box's own Send sends
+ * every answer at once, so answering one never closes the others.
+ */
+export const NextMoveCollectsContext = createContext(false);
+
+/**
  * In Your next move, the place at the end of the Card's title line where a
  * question puts its one action (a Plan's Go); null elsewhere.
  */
