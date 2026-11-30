@@ -252,6 +252,7 @@ export function Select({ props }: { props: Props }) {
 /** Checkboxes over a list state: ticking adds the option (in option order), unticking removes it. */
 export function Checklist({ props }: { props: Props }) {
   const { setValue } = useUiRuntime();
+  const inNextMove = useContext(InNextMoveContext);
   const labelId = useId();
   const binding = props.value;
   if (!isBinding(binding)) return <ErrorLine message="Checklist needs a $state binding" />;
@@ -279,10 +280,33 @@ export function Checklist({ props }: { props: Props }) {
       <div
         role="group"
         aria-labelledby={label === null ? undefined : labelId}
-        className="-mx-1.5 flex min-w-0 flex-col"
+        className={inNextMove ? OPTION_LIST : "-mx-1.5 flex min-w-0 flex-col"}
       >
         {options.map((option, index) => {
           const checked = picked.includes(option);
+          // Your next move: a numbered line like a Plan's step, filled when ticked.
+          if (inNextMove) {
+            return (
+              <button
+                key={index}
+                type="button"
+                role="checkbox"
+                aria-checked={checked}
+                onClick={() => toggle(option)}
+                className={cn(OPTION_ROW, FOCUS_RING, checked && "bg-surface-recessed")}
+              >
+                <span
+                  aria-hidden
+                  className={cn(OPTION_CHIP, checked ? "border-transparent bg-primary text-primary-foreground" : "border-border bg-background text-muted-foreground")}
+                >
+                  {index + 1}
+                </span>
+                <span className={OPTION_TEXT}>
+                  <span className="font-medium text-foreground">{option === null ? "None" : String(option)}</span>
+                </span>
+              </button>
+            );
+          }
           return (
             <button
               // Options are positional; the same value may repeat.
@@ -315,12 +339,7 @@ export function Checklist({ props }: { props: Props }) {
 }
 
 /**
- * A button's part in its ButtonGroup: undefined outside every group; null
- * for a button that is not an open choice (links, copies, Set, or a closed
- * question); else whether it is the picked choice and how to toggle it.
- */
-/**
- * Your next move's compact options, shared by Buttons, Radio and Plan: one
+ * Your next move's compact options, shared by Buttons, Radio, Checklist and Plan: one
  * bordered list, a row per option with a number chip, the text in 12 px on
  * up to two lines.
  */
@@ -346,6 +365,11 @@ export function OptionLabel({ text: label }: { text: string }) {
 /** A Button's number in Your next move's option list; null elsewhere. */
 const OptionRowContext = createContext<number | null>(null);
 
+/**
+ * A button's part in its ButtonGroup: undefined outside every group; null
+ * for a button that is not an open choice (links, copies, Set, or a closed
+ * question); else whether it is the picked choice and how to toggle it.
+ */
 const ChoiceContext = createContext<{ readonly pressed: boolean; toggle(text: string): void } | null | undefined>(undefined);
 
 /**
