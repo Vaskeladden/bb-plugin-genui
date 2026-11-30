@@ -213,6 +213,20 @@ export function planTotal(steps: readonly PlanStep[], included: readonly boolean
  * - some unchecked: "Go ahead with steps 1, 2 and 4. Skip 3 (Migrate the old rows)."
  * Empty when nothing is checked (nothing to approve).
  */
+/**
+ * A step's detail as one plain line for the compact Plan row: markdown links
+ * keep their text, code and emphasis marks go, line breaks become spaces.
+ */
+export function plainDetail(markdown: string): string {
+  return markdown
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/`+([^`]*)`+/g, "$1")
+    .replace(/(\*\*|__)(.+?)\1/g, "$2")
+    .replace(/(^|[^\w*])[*_]([^*_\s][^*_]*?)[*_](?=[^\w*]|$)/g, "$1$2")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function planMessage(steps: readonly PlanStep[], checked: readonly boolean[]): string {
   const kept = steps.flatMap((_, index) => (checked[index] !== false ? [index + 1] : []));
   const skipped = steps.flatMap((step, index) => (checked[index] === false ? [{ number: index + 1, title: step.title }] : []));

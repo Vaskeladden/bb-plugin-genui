@@ -4,7 +4,6 @@
 // them and keeps what the user changes (checks, weights, edited numbers)
 // with usePersistedState, so it survives BB remounting the row.
 import { useContext, useEffect, useId, useState, type ReactNode } from "react";
-import { Markdown } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { Button as BaseButton } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -22,6 +21,7 @@ import {
   leaderMargin,
   nudgeWeight,
   planMessage,
+  plainDetail,
   planTotal,
   rankOptions,
   readDecision,
@@ -45,8 +45,8 @@ import { propsKey, usePersistedState } from "../usePersistedState";
 import { formatNumber, TONE_PILL, type Props, type Tone } from "../values";
 import { actionIntent, sendEffect } from "./action-logic";
 import { niceScale } from "./chartMath";
-import { CheckMark, ErrorLine } from "./display";
-import { ActionGlyph, ActionHint, Button, ButtonGroup, CAPTION, FIELD, FOCUS_RING, InMessageLine, SentLine } from "./inputs";
+import { ErrorLine } from "./display";
+import { ActionHint, Button, ButtonGroup, CAPTION, FIELD, FOCUS_RING, InMessageLine, SentLine } from "./inputs";
 import { RISE, useEntrance } from "./motion";
 import { ICON_BUTTON, Panel, QuietLine, ShowAll } from "./projectKit";
 
@@ -99,35 +99,6 @@ function FileChip({ file }: { file: PlanFile }) {
   );
 }
 
-/** A square checkbox drawn like Checklist's. */
-function CheckBox({ checked, disabled, label, onToggle }: { checked: boolean; disabled: boolean; label: string; onToggle: () => void }) {
-  return (
-    <button
-      type="button"
-      role="checkbox"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      onClick={onToggle}
-      className={cn(
-        "-m-1.5 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md disabled:cursor-default",
-        FOCUS_RING,
-      )}
-    >
-      <span
-        aria-hidden
-        className={cn(
-          "flex size-4 items-center justify-center rounded-[4px] border transition-colors duration-150",
-          checked ? "border-transparent bg-primary text-primary-foreground" : "border-border bg-background",
-          disabled && "opacity-70",
-        )}
-      >
-        {checked ? <CheckMark className="size-3" /> : null}
-      </span>
-    </button>
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Plan
 
@@ -146,6 +117,11 @@ function acceptPlanState(stored: unknown): PlanState | null {
   return Object.values(toggled).every((value) => typeof value === "boolean") ? { toggled: toggled as Record<string, boolean> } : null;
 }
 
+/**
+ * One step on one compact line: its number (filled while the step is kept),
+ * the title and why in a few words, then optional, risk and estimate. The
+ * whole row toggles the step. Files, when the step names any, go under it.
+ */
 function PlanRow({
   step,
   index,
@@ -160,66 +136,78 @@ function PlanRow({
   onToggle: () => void;
 }) {
   const rise = useEntrance<HTMLLIElement>(RISE);
+  const detail = step.detail === null ? null : plainDetail(step.detail);
   return (
-    <li ref={rise} className="flex min-w-0 gap-3 px-3 py-2.5">
-      <div className="flex shrink-0 items-start gap-2.5 pt-px">
-        <CheckBox
-          checked={checked}
-          disabled={frozen}
-          label={`Step ${index + 1}: ${step.title}`}
-          onToggle={onToggle}
-        />
-        <span aria-hidden className="w-4 text-right text-xs leading-5 tabular-nums text-muted-foreground">
+    <li ref={rise} className="min-w-0">
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={checked}
+        aria-label={`Step ${index + 1}: ${step.title}`}
+        disabled={frozen}
+        onClick={onToggle}
+        title={detail === null ? step.title : `${step.title} · ${detail}`}
+        className={cn(
+          "flex w-full min-w-0 cursor-pointer items-start gap-2 px-2.5 py-1.5 text-left transition-colors duration-150 hover:bg-state-hover disabled:cursor-default disabled:hover:bg-transparent",
+          FOCUS_RING,
+        )}
+      >
+        <span
+          aria-hidden
+          className={cn(
+            "mt-px flex size-[18px] shrink-0 items-center justify-center rounded-[4px] border text-[11px] font-semibold tabular-nums transition-colors duration-150",
+            checked ? "border-transparent bg-primary text-primary-foreground" : "border-border bg-background text-muted-foreground",
+            frozen && "opacity-70",
+          )}
+        >
           {index + 1}
         </span>
-      </div>
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
-          <span
-            className={cn(
-              "min-w-0 flex-1 basis-48 text-sm font-medium leading-5 [overflow-wrap:anywhere]",
-              checked ? "text-foreground" : "text-muted-foreground line-through decoration-muted-foreground/60",
-            )}
-          >
-            {step.title}
-          </span>
-          <span className="flex shrink-0 items-center gap-1.5">
+        <span
+          className={cn(
+            "line-clamp-2 min-w-0 flex-1 text-xs leading-5 [overflow-wrap:anywhere]",
+            !checked && "text-muted-foreground line-through decoration-muted-foreground/60",
+          )}
+        >
+          <span className={cn("font-medium", checked && "text-foreground")}>{step.title}</span>
+          {detail === null ? null : <span className="text-muted-foreground"> · {detail}</span>}
+        </span>
+        {step.optional || step.risk !== null || step.estimate !== null ? (
+          <span className="flex shrink-0 items-center gap-1.5 pt-0.5">
             {step.optional ? <Pill tone="neutral">Optional</Pill> : null}
             {step.risk === null ? null : <Pill tone={RISK_TONE[step.risk]}>{RISK_LABEL[step.risk]}</Pill>}
             {step.estimate === null ? null : (
-              <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs leading-5 tabular-nums text-muted-foreground">
-                <Icon name="Clock" aria-hidden className="size-3" />
+              <span className="whitespace-nowrap text-[11px] leading-4 tabular-nums text-muted-foreground">
                 <span className="sr-only">Estimate </span>
                 {step.amount === null ? step.estimate : formatQuantity(step.amount)}
               </span>
             )}
           </span>
+        ) : null}
+      </button>
+      {step.files.length === 0 ? null : (
+        <div className="flex min-w-0 flex-wrap gap-1 pb-1.5 pl-[2.375rem] pr-2.5">
+          {step.files.map((file, fileIndex) => (
+            <FileChip key={fileIndex} file={file} />
+          ))}
         </div>
-        {step.detail === null ? null : (
-          <Markdown
-            content={step.detail}
-            className={cn("min-w-0 text-xs leading-5 text-muted-foreground [&_p]:m-0", !checked && "opacity-70")}
-          />
-        )}
-        {step.files.length === 0 ? null : (
-          <div className="flex min-w-0 flex-wrap gap-1 pt-0.5">
-            {step.files.map((file, fileIndex) => (
-              <FileChip key={fileIndex} file={file} />
-            ))}
-          </div>
-        )}
-      </div>
+      )}
     </li>
   );
 }
 
+/** "Go" with every step kept, "Go with 1, 3" with some skipped. */
+function goLabel(checked: readonly boolean[]): string {
+  const kept = checked.flatMap((on, index) => (on ? [index + 1] : []));
+  return kept.length === checked.length ? "Go" : `Go with ${kept.join(", ")}`;
+}
+
 /**
- * The agent's plan, and one question: numbered steps with a checkbox each
- * (optional ones start unchecked), their files, risks and estimates, and an
- * Approve toggle that stages the approval (the steps kept and skipped) in
- * the user's message. Changing the steps after approving updates it; changes
- * in their own words go in the composer. Once sent (or the thread moved on)
- * the steps stay read-only and the footer is what was sent.
+ * The agent's plan, and one question, drawn compact like a go-list: one line
+ * per numbered step (optional ones start unticked), and a Go button that
+ * stages the approval (the steps kept and skipped) in the user's message.
+ * Changing the steps after Go updates it; changes in their own words go in
+ * the composer. Once sent (or the thread moved on) the steps stay read-only
+ * and the line under them is what was sent.
  */
 export function Plan({ props }: { props: Props }) {
   const { superseded } = useUiRuntime();
@@ -264,47 +252,36 @@ export function Plan({ props }: { props: Props }) {
       : all.total !== null && kept < steps.length && formatQuantity(all.total) !== formatQuantity(selected.total)
         ? `${formatQuantity(selected.total)} of ${formatQuantity(all.total)}`
         : formatQuantity(selected.total);
+  // Only what the rows don't already say: the total, high risks, a mix of units.
+  const summary = [
+    totalText === null ? null : `${totalText} in total${selected.unparsed > 0 ? ` + ${selected.unparsed} unsized` : ""}`,
+    selected.mixed ? "estimates mix points and time" : null,
+    risky > 0 ? `${risky} high risk` : null,
+  ].filter((part): part is string => part !== null);
   const approve = async () => {
     setSending(true);
     await stage(question, approved ? null : { text: message, selection: true });
     setSending(false);
   };
   return (
-    <Panel
-      label="Plan"
-      header={
-        <>
-          <span className="font-medium text-foreground">Plan</span>
-          <span className="tabular-nums">
-            {kept === steps.length ? `${steps.length} ${steps.length === 1 ? "step" : "steps"}` : `${kept} of ${steps.length} steps`}
-          </span>
-          {risky > 0 ? <span className="text-destructive">{risky} high risk</span> : null}
-          {totalText === null ? null : (
-            <span className="ml-auto inline-flex items-center gap-1 pr-1.5 tabular-nums">
-              <Icon name="Clock" aria-hidden className="size-3" />
-              <span className="sr-only">Estimated total </span>
-              <span className="font-medium text-foreground">{totalText}</span>
-              {selected.unparsed > 0 ? <span>+ {selected.unparsed} unsized</span> : null}
-            </span>
-          )}
-          {selected.mixed ? <span className="ml-auto pr-1.5">Estimates mix points and time</span> : null}
-        </>
-      }
-    >
-      <ol aria-label="Steps" className="m-0 flex min-w-0 list-none flex-col divide-y divide-border/60 p-0">
+    <section aria-label="Plan" className="flex min-w-0 flex-col gap-1.5 text-foreground">
+      <ol aria-label="Steps" className="m-0 flex min-w-0 list-none flex-col divide-y divide-border/60 overflow-hidden rounded-lg border border-border bg-card p-0">
         {shown.map((step, index) => (
           <PlanRow key={index} step={step} index={index} checked={checked[index]} frozen={frozen} onToggle={() => toggle(index)} />
         ))}
+        {shown.length < steps.length ? <ShowAll count={steps.length} noun="steps" onClick={() => setShowAll(true)} /> : null}
       </ol>
-      {shown.length < steps.length ? <ShowAll count={steps.length} noun="steps" onClick={() => setShowAll(true)} /> : null}
       {answered !== null ? (
         // The whole message, wrapped: it is the plan the agent will follow.
-        <div className="border-t border-border px-3 py-2.5 [&_.truncate]:whitespace-normal [&_p]:items-start [&_svg]:mt-1">
+        <div className="px-1 [&_.truncate]:whitespace-normal [&_p]:items-start [&_svg]:mt-1">
           <SentLine text={answered.question !== null || answered.text === message ? answered.text : null} />
         </div>
       ) : closed ? null : (
-        <div data-genui-question={question} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border px-3 py-3">
-          {/* The caption beside it already quotes the approval. */}
+        <div data-genui-question={question} className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 px-0.5">
+          <span aria-live="polite" className="min-w-0 flex-1 basis-40 text-[11px] leading-4 text-muted-foreground [overflow-wrap:anywhere]">
+            {approved ? <InMessageLine /> : message === "" ? "Tick a step to go." : summary.join(" · ")}
+          </span>
+          {/* The hint quotes what Go puts in the message. */}
           <ActionHint hint={actionIntent([{ kind: "action", type: "send", text: message }], { send: sendEffect(target, true, approved), shown: message }).hint}>
             <BaseButton
               type="button"
@@ -314,23 +291,15 @@ export function Plan({ props }: { props: Props }) {
               aria-busy={sending || undefined}
               aria-pressed={target === "direct" ? undefined : approved}
               onClick={() => void approve()}
-              className={cn("w-fit max-w-full gap-1.5 text-[13px]", approved && "border-transparent bg-surface-recessed text-foreground ring-2 ring-[var(--color-timeline-accent,var(--primary))] ring-offset-1 ring-offset-background")}
+              className={cn("h-7 w-fit max-w-full gap-1.5 px-3 text-xs font-semibold", approved && "border-transparent bg-surface-recessed text-foreground ring-2 ring-[var(--color-timeline-accent,var(--primary))] ring-offset-1 ring-offset-background")}
             >
               {approved ? <Icon name="Check" aria-hidden className="size-3.5 shrink-0" /> : null}
-              <span className="truncate">Approve</span>
-              <ActionGlyph name="Sent" />
+              <span className="truncate">{goLabel(checked)}</span>
             </BaseButton>
           </ActionHint>
-          {approved ? (
-            <InMessageLine />
-          ) : (
-            <span aria-live="polite" className="min-w-0 flex-1 basis-56 text-xs leading-4 text-muted-foreground [overflow-wrap:anywhere]">
-              {message === "" ? "Check a step to approve." : message}
-            </span>
-          )}
         </div>
       )}
-    </Panel>
+    </section>
   );
 }
 
