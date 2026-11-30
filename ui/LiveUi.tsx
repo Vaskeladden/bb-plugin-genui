@@ -1,7 +1,7 @@
 // Renders a compiled spec and re-evaluates it locally on every state change
 // (no model round trip). Shared by fenced ```ui blocks and stored ::ui UIs;
 // each caller supplies where answers go and how file links reach its thread.
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { collectLoads, dataKey, evaluate, imageSearches, initialState, toMarkdownWithImages, wikiPhotos, type LoadedData, type Program } from "../core";
@@ -19,7 +19,7 @@ import {
 } from "./FrameFooter";
 import { RenderNodes } from "./render";
 import { useReservedHeight } from "./reservedHeight";
-import { AnswersContext, UiRuntimeContext, type Answers, type UiRuntime } from "./runtime";
+import { AnswersContext, InNextMoveContext, UiRuntimeContext, type Answers, type UiRuntime } from "./runtime";
 import { openableLink } from "./components/action-logic";
 import { HintProvider } from "./components/inputs";
 import { EntranceContext, newStreamCadence, trackStream, useMotionScope } from "./components/motion";
@@ -364,6 +364,15 @@ export function Frame({
   children: ReactNode;
 }) {
   const motion = useMotionScope();
+  const inNextMove = useContext(InNextMoveContext);
+  // Your next move holds only the question: no margins, no source toggle (the reply keeps both).
+  if (inNextMove && gallery === undefined) {
+    return (
+      <div {...motion} data-bb-image-preview-ignore="" className="group/genui not-prose flex flex-col">
+        {children}
+      </div>
+    );
+  }
   // data-bb-image-preview-ignore: the components size and open their own
   // images; an image-preview plugin restyling every <img> would break them.
   return gallery === undefined ? (
