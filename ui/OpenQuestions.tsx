@@ -21,6 +21,7 @@ import { BOARD_COPY_CHANNEL } from "../board-channel";
 import type { CopyReport } from "../copies";
 import type { rpcContract } from "../server";
 import { Fence, useThreadActions } from "./Fence";
+import { InNextMoveContext } from "./runtime";
 import { nextMoveKey, showInNextMove } from "./nextMove";
 import { openFromNothing } from "./components/motion";
 import type { OpenReplies } from "./supersession";
@@ -276,22 +277,24 @@ function OpenQuestions({ threadId, running }: { threadId: string; running: boole
         <Icon name={folded ? "ChevronRight" : "ChevronDown"} aria-hidden className="size-4 shrink-0 text-muted-foreground" />
       </button>
       {folded ? null : (
-        <div ref={scroller} className="flex max-h-[40dvh] min-w-0 flex-col gap-1 overflow-y-auto overscroll-contain px-2 pb-2">
-          {blocks.map((block) => (
-            <div key={`${block.messageId}#${block.index}`} data-genui-fence="" data-genui-renderer="composer">
-              <Fence
-                language="ui"
-                code={block.code}
-                complete
-                stateKey={`bb.genui.state:${block.messageId}#ui#${block.index}`}
-                threadId={threadId}
-                messageId={block.messageId}
-                fence={block.index}
-                actions={actions}
-                origin={block.origin}
-              />
-            </div>
-          ))}
+        <div ref={scroller} className="flex max-h-[40dvh] min-w-0 flex-col gap-3 overflow-y-auto overscroll-contain px-3 pb-2.5">
+          <InNextMoveContext value={true}>
+            {blocks.map((block) => (
+              <div key={`${block.messageId}#${block.index}`} data-genui-fence="" data-genui-renderer="composer">
+                <Fence
+                  language="ui"
+                  code={block.code}
+                  complete
+                  stateKey={`bb.genui.state:${block.messageId}#ui#${block.index}`}
+                  threadId={threadId}
+                  messageId={block.messageId}
+                  fence={block.index}
+                  actions={actions}
+                  origin={block.origin}
+                />
+              </div>
+            ))}
+          </InNextMoveContext>
         </div>
       )}
     </section>
