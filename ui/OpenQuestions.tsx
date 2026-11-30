@@ -277,7 +277,7 @@ function OpenQuestions({ threadId, running }: { threadId: string; running: boole
         <Icon name={folded ? "ChevronRight" : "ChevronDown"} aria-hidden className="size-4 shrink-0 text-muted-foreground" />
       </button>
       {folded ? null : (
-        <div ref={scroller} className="flex max-h-[40dvh] min-w-0 flex-col gap-3 overflow-y-auto overscroll-contain px-3 pb-2.5">
+        <div ref={scroller} className="flex max-h-[40dvh] min-w-0 flex-col gap-3 overflow-y-auto overscroll-contain px-3 pb-2">
           <InNextMoveContext value={true}>
             {blocks.map((block) => (
               <div key={`${block.messageId}#${block.index}`} data-genui-fence="" data-genui-renderer="composer">
