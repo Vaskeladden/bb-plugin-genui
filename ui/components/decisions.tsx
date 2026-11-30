@@ -195,10 +195,12 @@ function PlanRow({
   );
 }
 
-/** "Go" with every step kept, "Go with 1, 3" with some skipped. */
+/** "Go" with every step kept; else the shorter of "Go with 1, 3" and "Go, skip 2". */
 function goLabel(checked: readonly boolean[]): string {
   const kept = checked.flatMap((on, index) => (on ? [index + 1] : []));
-  return kept.length === checked.length ? "Go" : `Go with ${kept.join(", ")}`;
+  const skipped = checked.flatMap((on, index) => (on ? [] : [index + 1]));
+  if (skipped.length === 0) return "Go";
+  return skipped.length < kept.length ? `Go, skip ${skipped.join(", ")}` : `Go with ${kept.join(", ")}`;
 }
 
 /**
