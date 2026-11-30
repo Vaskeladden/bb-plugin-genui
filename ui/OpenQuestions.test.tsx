@@ -48,6 +48,7 @@ const { sdk, rpc, scope } = vi.hoisted(() => {
   const sdk = {
     subscribe: () => () => {},
     threads: {
+      send: vi.fn(() => Promise.resolve()),
       conversationOutline: ({ threadId }: { threadId: string }) =>
         Promise.resolve({ items: (threads[threadId] ?? []).map(({ id, role, text }) => ({ id, role, preview: text.slice(0, 200) })) }),
       // As BB pages it: the newest page holds the newest turn only; the pages before it, the turns asked for.
@@ -250,5 +251,12 @@ describe("OpenQuestionsBanner", () => {
     root = createRoot(container);
     await show("pushed");
     expect(banner()?.querySelector("button")?.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("sends a pick at once, without staging it in the message field", async () => {
+    await show("twice");
+    const large = [...container.querySelectorAll<HTMLButtonElement>('[data-genui-renderer="composer"] button')].find((button) => button.textContent === "Large");
+    await act(async () => large?.click());
+    expect(sdk.threads.send).toHaveBeenCalledWith(expect.objectContaining({ threadId: "twice", input: [expect.objectContaining({ type: "text", text: "Large" })] }));
   });
 });
