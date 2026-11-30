@@ -19,7 +19,7 @@ import {
 } from "./FrameFooter";
 import { RenderNodes } from "./render";
 import { useReservedHeight } from "./reservedHeight";
-import { AnswersContext, InNextMoveContext, UiRuntimeContext, type Answers, type UiRuntime } from "./runtime";
+import { AnswersContext, InNextMoveContext, NextMoveCollectsContext, UiRuntimeContext, type Answers, type UiRuntime } from "./runtime";
 import { openableLink } from "./components/action-logic";
 import { HintProvider } from "./components/inputs";
 import { EntranceContext, newStreamCadence, trackStream, useMotionScope } from "./components/motion";
@@ -274,8 +274,8 @@ export function LiveUi({
 /**
  * A block's questions on its thread's answer sheet (ui/answerSheet.ts),
  * for ```ui blocks and apps alike: a pick is staged into the composer's
- * draft, sent at once in Your next move or when the thread has no composer
- * on screen, and shown as a preview in the gallery. `position` places a question within
+ * draft, sent at once when it is Your next move's only question or the
+ * thread has no composer on screen, and shown as a preview in the gallery. `position` places a question within
  * its block.
  */
 export function useBlockAnswerTarget(
@@ -286,9 +286,12 @@ export function useBlockAnswerTarget(
 ): Answers {
   const sheet = target.kind === "thread" ? sheetFor(target.threadId) : GALLERY_SHEET;
   const block = useBlockAnswers(sheet, stateKey);
-  // Your next move answers in one tap: a pick there is the user's message.
+  // Your next move answers its one question in one tap: the pick is the user's message.
+  // With several there, each is staged like a reply's, and the box sends them together.
   const inNextMove = useContext(InNextMoveContext);
-  const mode: Answers["target"] = target.kind === "gallery" ? "gallery" : block.composer && !inNextMove ? "composer" : "direct";
+  const collects = useContext(NextMoveCollectsContext);
+  const oneTap = inNextMove && !collects;
+  const mode: Answers["target"] = target.kind === "gallery" ? "gallery" : block.composer && !oneTap ? "composer" : "direct";
   // A later user message after a draft emptied with this block's answers in it: they were sent.
   useEffect(() => {
     if (superseded) sheet.supersede(stateKey);
