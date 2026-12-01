@@ -373,6 +373,40 @@ Card("Next", [
   });
 });
 
+describe("long text", () => {
+  /** Classes that cut text off: a clamp to N lines, or a one-line ellipsis. */
+  const CROPS = /(^|\s)(line-clamp-\d+|truncate|text-ellipsis)(\s|$)/;
+  const cropped = (element: Element): Element[] => [element, ...element.querySelectorAll("*")].filter((node) => CROPS.test(node.getAttribute("class") ?? ""));
+  const LONG = "A missing restart check means a running app can start a fix thread too early, before the first one has written anything, and then both write the same file";
+
+  it("shows every option, step and title in full, over as many lines as it takes", async () => {
+    await ask(
+      ui(`$size = ""
+$extras = []
+Card("The last two small gaps after the merge, which neither blocks the release", [
+  Plan([{title: "Do not start a fix while someone is still editing", detail: "${LONG}"}, {title: "A restart check does not erase an error", detail: "${LONG}"}]),
+  Form([Radio($size, ["Small · ${LONG}", "Large"], label: "Size"), Checklist($extras, ["Logs · ${LONG}", "Tests"], label: "Extras")]),
+  Button("Merge now · ${LONG}"), Button("Wait")
+])`),
+    );
+    const rows = [...box().querySelectorAll('[role="checkbox"], [role="radio"], button[title]')];
+    expect(rows.length).toBeGreaterThanOrEqual(7);
+    for (const row of rows) expect(cropped(row)).toEqual([]);
+    expect(cropped(box().querySelector("h3")!)).toEqual([]);
+    expect(box().textContent).toContain(LONG);
+  });
+
+  it("shows a long sent answer in full", async () => {
+    await ask(ui(`Card("Pick", [Button("Merge now · ${LONG}"), Button("Wait")])`));
+    await click(control(`Merge now · ${LONG}`));
+    // The other choices fade out first, then the sent line takes their place.
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 250)));
+    const sent = box().querySelector('[role="status"]');
+    expect(sent?.textContent).toContain(LONG);
+    expect(cropped(sent!)).toEqual([]);
+  });
+});
+
 describe("folded", () => {
   it("shows no block and no Send while folded", async () => {
     await ask(`${ui('Card("Cache", [Button("Memory"), Button("Redis")])')}\n\n${ui('Card("Region", [Button("Oslo"), Button("Stockholm")])')}`);

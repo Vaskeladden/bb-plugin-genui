@@ -358,7 +358,7 @@ function SwatchChip({
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
         {name === null ? null : (
-          <span className="line-clamp-2 text-[13px] font-medium leading-5 text-foreground break-words hyphens-auto">{name}</span>
+          <span className="text-[13px] font-medium leading-5 text-foreground break-words hyphens-auto">{name}</span>
         )}
         <span
           className={cn(

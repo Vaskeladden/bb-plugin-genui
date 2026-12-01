@@ -340,15 +340,15 @@ export function Checklist({ props }: { props: Props }) {
 
 /**
  * Your next move's compact options, shared by Buttons, Radio, Checklist and Plan: one
- * bordered list, a row per option with a number chip, the text in 12 px on
- * up to two lines.
+ * bordered list, a row per option with a number chip, the text in 12 px,
+ * wrapped in full: an option is never cut off.
  */
 export const OPTION_LIST = "flex min-w-0 flex-col divide-y divide-border/60 overflow-hidden rounded-lg border border-border bg-card";
 export const OPTION_ROW =
   "flex w-full min-w-0 cursor-pointer items-start gap-2 px-2.5 py-1.5 text-left transition-colors duration-150 hover:bg-state-hover disabled:cursor-default disabled:hover:bg-transparent";
 export const OPTION_CHIP =
   "mt-px flex size-[18px] shrink-0 items-center justify-center rounded-[4px] border text-[11px] font-semibold tabular-nums transition-colors duration-150";
-export const OPTION_TEXT = "line-clamp-2 min-w-0 flex-1 text-xs leading-5 [overflow-wrap:anywhere]";
+export const OPTION_TEXT = "min-w-0 flex-1 text-xs leading-5 [overflow-wrap:anywhere]";
 
 /** An option's label as Your next move shows it: "what · why" keeps the why quieter. */
 export function OptionLabel({ text: label }: { text: string }) {
@@ -564,15 +564,15 @@ export function SentLine({ text }: { text: string | null }) {
       ref={ref}
       role="status"
       title={text ?? undefined}
-      className="m-0 flex min-w-0 items-center gap-1.5 text-[13px] leading-5 text-muted-foreground"
+      className="m-0 flex min-w-0 items-start gap-1.5 text-[13px] leading-5 text-muted-foreground"
     >
-      <Icon name="Check" aria-hidden className="size-3.5 shrink-0" />
+      <Icon name="Check" aria-hidden className="mt-[3px] size-3.5 shrink-0" />
       {text === null ? (
         "Sent"
       ) : (
         <>
           <span className="sr-only">You sent: </span>
-          <span className="min-w-0 truncate">{text}</span>
+          <span className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</span>
         </>
       )}
     </p>
