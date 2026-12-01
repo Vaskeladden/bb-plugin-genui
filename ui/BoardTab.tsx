@@ -50,6 +50,8 @@ const TIME = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short"
 interface Board {
   readonly versions: readonly BoardVersion[];
   readonly shown: { readonly id: string; readonly content: string } | null;
+  /** When the thread's context was cleared after its newest version (epoch ms): that board is from before the clear. */
+  readonly clearedAt: number | null;
   /** The background copy working on the board now, if any. */
   readonly copy: Copy | null;
 }
@@ -145,10 +147,12 @@ export function BoardTab({ threadId }: ExperimentalThreadTabProps): ReactElement
   );
 
   const empty = load.status === "ready" && board !== null && board.versions.length === 0;
-  // A thread from before every thread had a board: ask its agent for one, once (the server remembers).
+  /** The newest board is from before the thread's latest clear: the work since gets a new one. */
+  const beforeClear = load.status === "ready" && board !== null && board.clearedAt !== null;
+  // A thread from before every thread had a board, or cleared since its board: ask its agent for one, once (the server remembers).
   useEffect(() => {
-    if (empty) start(false);
-  }, [empty, start]);
+    if (empty || beforeClear) start(false);
+  }, [empty, beforeClear, start]);
 
   useEffect(() => {
     let live = true;
@@ -263,9 +267,13 @@ export function BoardTab({ threadId }: ExperimentalThreadTabProps): ReactElement
           <p className="m-0 text-[11px] leading-4 text-muted-foreground">
             <KindNote versions={board.versions} version={version} now={now} />
             {version.id !== newest.id && <span className="ml-1.5 rounded bg-state-hover px-1 font-medium text-foreground">Earlier version</span>}
+            {board.clearedAt !== null && (
+              <span className="ml-1.5 rounded bg-state-hover px-1 font-medium text-foreground">From before the context was cleared {relativeTime(board.clearedAt, now)}; the next board starts fresh</span>
+            )}
             {load.status === "failed" && <span className="ml-1.5 text-destructive">Couldn&apos;t refresh: {load.message}</span>}
           </p>
           {copy !== null ? <CopyNote copy={copy} now={now} /> : <RequestNote asked={asked} />}
+          {board.clearedAt !== null && <StartNote started={started} />}
         </header>
       )}
       <div className={cn("min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3")}>{body}</div>

@@ -114,7 +114,16 @@ Every thread has a status board in the side panel (show_board; \`bb genui board\
 Then: ${BOARD_KEEP}`;
 
 /**
- * Contributed instead of the two above to a thread whose board a background
+ * Contributed instead of the upkeep section to a thread whose board predates
+ * its latest context clear, as far as the board plugin last read it
+ * (server.ts): the work since the clear gets a board of its own.
+ */
+export const BOARD_RESTART_INSTRUCTIONS = `# This thread's status board
+Every thread has a status board in the side panel (show_board; \`bb genui board\` prints it): the user's standard view of how the work is going. This thread's context was cleared after its last board, so it has no board since, unless you published one in this session. Make it in this turn, from the work since the clear only: as soon as you understand what the user wants, publish a first board with show_board, mode "update" and kind "update", in the status board layout (an update after the clear starts a new board). Don't carry the old board's rows over; it stays in the history.
+Then: ${BOARD_KEEP}`;
+
+/**
+ * Contributed instead of the sections above to a thread whose board a background
  * copy keeps (copies.ts): the agent never spends its own turn on the board, so
  * the user can ask for it while the agent works without interrupting it.
  */
@@ -134,6 +143,7 @@ const BOARD_UPDATE_RULES = `- Start from the board as it is (\`bb genui board\`)
 export const BOARD_COPY_REQUEST = `[status board] The thread's last turn just ended. Bring its status board up to date.
 - Publish again only if that turn moved the work: a step finished or started, a pull request opened, changed its checks or merged, something went live, a decision was made, the plan changed, a new blocker, or the user asked for a status. If nothing on the board changed, such as a quick answer, publish nothing.
 - If the thread has no board yet: make the first one when the thread has real work (not a single quick question), from its whole history; a new thread's board is short (the goal, the parts you see, what comes first).
+- If \`bb genui board\` says the thread was cleared after its last board: make a new one from the work since the clear only, when there is real work since; don't carry the old board's rows over.
 ${BOARD_UPDATE_RULES}
 Reply in one line: what you changed on the board, or «Nothing changed».`;
 
@@ -150,6 +160,9 @@ You are a hidden copy of thread ${sourceId}, made so that thread is never interr
 - show_board, \`bb genui board\` and \`bb genui show-board\` act on that thread's board, not on yours.
 - Do what the request asks, then stop.`;
 }
+
+/** BOARD_START_REQUEST for a thread whose context was cleared after its last board (server.ts, board_start). */
+export const BOARD_RESTART_REQUEST = `[status board] This thread's context was cleared after its last board, so it has no board since. Make a new one now from the work since the clear only: publish it with show_board, mode "update" and kind "update", in the status board layout (an update after the clear starts a new board). Don't carry the old board's rows over, don't check every row again and don't change anything else. In your reply, say only that the board is there.`;
 
 /**
  * What the board plugin sends once to an idle thread that has history but no

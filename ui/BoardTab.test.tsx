@@ -25,6 +25,8 @@ const bb = vi.hoisted(() => {
     composers: [] as unknown[],
     /** The background copy working on the board, as board_get reports it. */
     copy: null as { purpose: string; since: number } | null,
+    /** When the thread's context was cleared after its newest board, as board_get reports it. */
+    clearedAt: null as number | null,
     /** When the thread the opener asks about was created. */
     createdAt: Date.now(),
   };
@@ -44,7 +46,7 @@ const bb = vi.hoisted(() => {
         }
         const { id } = input;
         const shownId = id ?? state.versions.at(-1)?.id ?? null;
-        return { versions: state.versions, shown: shownId === null ? null : { id: shownId, content: state.contents[shownId] ?? "" }, copy: state.copy };
+        return { versions: state.versions, shown: shownId === null ? null : { id: shownId, content: state.contents[shownId] ?? "" }, clearedAt: state.clearedAt, copy: state.copy };
       },
     },
     panel: {
@@ -149,6 +151,7 @@ beforeEach(() => {
   bb.state.requests = [];
   bb.state.requestResult = { ok: true };
   bb.state.copy = null;
+  bb.state.clearedAt = null;
   bb.state.starts = [];
   bb.state.startResult = { status: "asked" };
   bb.state.composers = [];
@@ -192,6 +195,18 @@ describe("the Status board tab", () => {
     bb.state.contents = { a: report("on track") };
     await renderTab();
     expect(bb.state.starts).toEqual([]);
+  });
+
+  it("says a board is from before the thread's clear, and asks for a new one", async () => {
+    bb.state.versions = [version("a", "a", "Launch", Date.now() - 60 * 60_000)];
+    bb.state.contents = { a: report("on track") };
+    bb.state.clearedAt = Date.now() - 5 * 60_000;
+    await renderTab();
+    expect(container.querySelector("header")?.textContent).toContain("From before the context was cleared 5 min ago; the next board starts fresh");
+    // The old board stays readable below the line.
+    expect(container.querySelector("[data-markdown]")?.textContent).toBe("Bottom line: on track.");
+    expect(bb.state.starts).toEqual([{ threadId: THREAD, force: false }]);
+    expect(container.querySelector("header [role=status]")?.textContent).toContain("Asked the agent for a board");
   });
 
   it("shows the newest version: its title, its prose and its block, live", async () => {

@@ -46,6 +46,7 @@ describe("the status board", () => {
       host.harness.callRpc("board_get", { threadId: ctx.threadId, id }) as Promise<{
         versions: { id: string; board: string; title: string; at: number; chat?: number | null; kind?: string }[];
         shown: { id: string; content: string } | null;
+        clearedAt: number | null;
       }>;
     return { host, show, get };
   }
@@ -71,7 +72,7 @@ describe("the status board", () => {
 
   it("has no board until one is published", async () => {
     const { get, host } = await start();
-    expect(await get(null)).toEqual({ versions: [], shown: null, copy: null });
+    expect(await get(null)).toEqual({ versions: [], shown: null, clearedAt: null, copy: null });
     const cli = await host.harness.runCli(["board"], { threadId: ctx.threadId });
     expect(cli.exitCode).toBe(1);
   });
@@ -123,7 +124,9 @@ describe("the status board", () => {
       { seq: 12, type: "client/turn/requested", data: {} },
     ]);
     await show({ content: report("first"), title: "Launch" });
-    expect(host.harness.sdk.callsTo("threads.events.list").at(-1)?.[0]).toMatchObject({
+    // The other events read is the latest clear's.
+    const chatRead = host.harness.sdk.callsTo("threads.events.list").find(([args]) => !(args as { types: string[] }).types.includes("thread/context/cleared"));
+    expect(chatRead?.[0]).toMatchObject({
       threadId: ctx.threadId,
       order: "desc",
       types: ["client/turn/requested", "item/completed"],
@@ -341,7 +344,7 @@ describe("the status board", () => {
     const result = await host.harness.callAgentTool("show_board", { content: report("from the copy"), kind: "ultrastatus" }, { threadId: "thr_copy01" });
     expect(JSON.stringify(result)).toContain("an Ultrastatus");
     expect((await get(null)).versions).toHaveLength(1);
-    expect(await host.harness.callRpc("board_get", { threadId: "thr_copy01", id: null })).toEqual({ versions: [], shown: null, copy: null });
+    expect(await host.harness.callRpc("board_get", { threadId: "thr_copy01", id: null })).toEqual({ versions: [], shown: null, clearedAt: null, copy: null });
 
     const cli = await host.harness.runCli(["board"], { threadId: "thr_copy01" });
     expect(cli.stdout).toContain("from the copy");
@@ -373,6 +376,134 @@ describe("the status board", () => {
     expect(host.harness.registrations.instructionProvider!({ threadId: "thr_kept", projectId: ctx.projectId })).toContain("This thread has a status board");
   });
 
+  describe("after the thread's context is cleared", () => {
+    /** The thread's events as BB lists them: its chat messages, and its clears for the clear lookup. */
+    function events(host: Awaited<ReturnType<typeof start>>["host"]) {
+      const listed = {
+        messages: [{ seq: 4, type: "item/completed", data: { item: { type: "agentMessage" } } }] as { seq: number; type: string; data?: unknown }[],
+        clears: [] as { seq: number; type: string; createdAt: number; data: unknown }[],
+      };
+      host.harness.sdk.stub("threads.events.list", async ({ types }: { types?: readonly string[] }) =>
+        types?.includes("thread/context/cleared") === true ? listed.clears : listed.messages,
+      );
+      return listed;
+    }
+    const clearAt = (at: number, seq = 10) => ({ seq, type: "thread/context/cleared", createdAt: at, data: { providerThreadId: "p" } });
+
+    it("starts a new board on the next update, says the old one is from before the clear, and keeps it by id", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(1_000_000);
+      const { show, get, host } = await start();
+      const listed = events(host);
+      await show({ content: report("before"), title: "Launch" });
+      await show({ content: report("still before") });
+      const old = (await get(null)).versions;
+      expect((await get(null)).clearedAt).toBeNull();
+
+      vi.setSystemTime(2_000_000);
+      listed.clears.push(clearAt(2_000_000));
+      expect(host.harness.sdk.callsTo("threads.events.list").length).toBeGreaterThan(0);
+      const cleared = await get(null);
+      expect(cleared.clearedAt).toBe(2_000_000);
+      expect(cleared.shown?.id).toBe(old[1]!.id);
+      expect(host.harness.sdk.callsTo("threads.events.list").at(-1)?.[0]).toMatchObject({
+        threadId: ctx.threadId,
+        order: "desc",
+        limit: "1",
+        types: ["thread/context/cleared"],
+      });
+
+      const cli = await host.harness.runCli(["board"], { threadId: ctx.threadId });
+      expect(cli.exitCode).toBe(1);
+      expect(cli.stderr).toContain("This thread was cleared after its last board; no board since. Make a new one from the work since the clear.");
+      expect(cli.stderr).toContain(`bb genui board --version ${old[1]!.id}`);
+      expect(cli.stdout ?? "").not.toContain(report("still before"));
+      const earlier = await host.harness.runCli(["board", "--version", old[1]!.id], { threadId: ctx.threadId });
+      expect(earlier.exitCode).toBe(0);
+      expect(earlier.stdout).toContain(report("still before"));
+
+      vi.setSystemTime(2_000_500);
+      const fresh = await show({ content: report("since the clear") });
+      expect(fresh.text).toContain("version 1 of «Status»");
+      const after = await get(null);
+      expect(after.clearedAt).toBeNull();
+      expect(after.versions.map(({ board }) => board)).toEqual([old[0]!.id, old[0]!.id, after.versions[2]!.id]);
+      expect((await host.harness.runCli(["board"], { threadId: ctx.threadId })).stdout).toContain(report("since the clear"));
+      // The next update joins the new board.
+      expect((await show({ content: report("later") })).text).toContain("version 2 of «Status»");
+    });
+
+    it("publishes as before when the clear can't be read", async () => {
+      const { show, get, host } = await start();
+      await show({ content: report("first"), title: "Launch" });
+      host.harness.sdk.stub("threads.events.list", async () => {
+        throw new Error("HTTP 500");
+      });
+      expect((await show({ content: report("second") })).text).toContain("version 2 of «Launch»");
+      expect((await get(null)).clearedAt).toBeNull();
+    });
+
+    it("tells a thread that keeps its own board to make a new one, once it has read the clear", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(1_000_000);
+      const { show, get, host } = await start();
+      const listed = events(host);
+      host.harness.sdk.stub("threads.fork", async () => {
+        throw new Error("provider does not support fork");
+      });
+      await host.harness.callRpc("copy_run", { threadId: ctx.threadId, text: "Status", purpose: "status" });
+      host.harness.registrations.agentConfigurationProvider!(session(ctx.threadId));
+      const instructions = () => host.harness.registrations.instructionProvider!({ threadId: ctx.threadId, projectId: ctx.projectId });
+      await show({ content: report("before"), title: "Launch" });
+      expect(instructions()).toContain("This thread has a status board");
+
+      vi.setSystemTime(2_000_000);
+      listed.clears.push(clearAt(2_000_000));
+      await get(null);
+      expect(instructions()).toContain("This thread's context was cleared after its last board");
+      expect(instructions()).not.toContain("This thread has a status board");
+
+      await show({ content: report("since") });
+      expect(instructions()).toContain("This thread has a status board");
+    });
+
+    it("asks for a new board once the thread has a message since the clear, and once per clear", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(1_000_000);
+      const { show, host } = await start();
+      const listed = events(host);
+      const thread = { status: "idle", archivedAt: null as number | null };
+      host.harness.sdk.stub("threads.get", async () => thread);
+      host.harness.sdk.stub("threads.send", async () => undefined);
+      host.harness.sdk.stub("threads.fork", async () => {
+        throw new Error("provider does not support fork");
+      });
+      await host.harness.callRpc("copy_run", { threadId: ctx.threadId, text: "Status", purpose: "status" });
+      const begin = (force = false) => host.harness.callRpc("board_start", { threadId: ctx.threadId, force });
+      await show({ content: report("before"), title: "Launch" });
+      expect(await begin()).toEqual({ status: "has-board" });
+
+      vi.setSystemTime(2_000_000);
+      listed.clears.push(clearAt(2_000_000, 10));
+      // No message since the clear: nothing to make a board of yet.
+      expect(await begin()).toEqual({ status: "no-history" });
+      listed.messages.unshift({ seq: 12, type: "client/turn/requested", data: {} });
+      expect(await begin()).toEqual({ status: "asked" });
+      expect(host.harness.sdk.callsTo("threads.send").at(-1)?.[0]).toMatchObject({
+        threadId: ctx.threadId,
+        input: [{ type: "text", text: expect.stringContaining("[status board] This thread's context was cleared after its last board") }],
+      });
+      expect(await begin()).toEqual({ status: "already-asked" });
+
+      // Another clear before a new board: asked once more.
+      vi.setSystemTime(3_000_000);
+      listed.clears.unshift(clearAt(3_000_000, 20));
+      listed.messages.unshift({ seq: 22, type: "client/turn/requested", data: {} });
+      expect(await begin()).toEqual({ status: "asked" });
+      expect(host.harness.sdk.callsTo("threads.send")).toHaveLength(2);
+    });
+  });
+
   it("starts another board on mode «new» and leaves the old one in the history", async () => {
     const { show, get } = await start();
     await show({ content: report("first"), title: "Launch" });
@@ -390,13 +521,13 @@ describe("the status board", () => {
     expect(broken.isError).toBe(true);
     expect(broken.text).toContain("Nothing was stored");
     expect(broken.text).toContain("ui block 1");
-    expect(await get(null)).toEqual({ versions: [], shown: null, copy: null });
+    expect(await get(null)).toEqual({ versions: [], shown: null, clearedAt: null, copy: null });
     expect(host.harness.realtimeSignals).toEqual([]);
   });
 
   it("is only another thread's board when asked for that thread", async () => {
     const { show, host } = await start();
     await show({ content: report("first") });
-    expect(await host.harness.callRpc("board_get", { threadId: "thr_other", id: null })).toEqual({ versions: [], shown: null, copy: null });
+    expect(await host.harness.callRpc("board_get", { threadId: "thr_other", id: null })).toEqual({ versions: [], shown: null, clearedAt: null, copy: null });
   });
 });
