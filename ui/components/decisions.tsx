@@ -293,8 +293,7 @@ export function Plan({ props }: { props: Props }) {
         {shown.length < steps.length ? <ShowAll count={steps.length} noun="steps" onClick={() => setShowAll(true)} /> : null}
       </ol>
       {answered !== null ? (
-        // The whole message, wrapped: it is the plan the agent will follow.
-        <div className="px-1 [&_.truncate]:whitespace-normal [&_p]:items-start [&_svg]:mt-1">
+        <div className="px-1">
           <SentLine text={answered.question !== null || answered.text === message ? answered.text : null} />
         </div>
       ) : closed ? null : goOnTitle && titleSlot !== null ? (
