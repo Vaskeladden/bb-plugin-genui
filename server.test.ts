@@ -72,7 +72,7 @@ describe("the status board", () => {
 
   it("has no board until one is published", async () => {
     const { get, host } = await start();
-    expect(await get(null)).toEqual({ versions: [], shown: null, clearedAt: null, copy: null });
+    expect(await get(null)).toEqual({ versions: [], shown: null, clearedAt: null, copy: null, behind: false });
     const cli = await host.harness.runCli(["board"], { threadId: ctx.threadId });
     expect(cli.exitCode).toBe(1);
   });
@@ -82,7 +82,7 @@ describe("the status board", () => {
     const first = await show({ content: report("first"), title: "Launch" });
     expect(first).toMatchObject({ isError: false });
     expect(first.text).toContain("version 1 of «Launch», an update (not checked again)");
-    expect(first.text).toContain("A background copy keeps it current after your turns, at most every 10 minutes");
+    expect(first.text).toContain("A background copy brings it up to date when the user opens it after your turns did work");
     const second = await show({ content: report("second") });
     expect(second.text).toContain("version 2 of «Launch»");
 
@@ -164,7 +164,7 @@ describe("the status board", () => {
     configure(session(ctx.threadId));
     configure(session("thr_other"));
     const copied = instructionsFor({ threadId: ctx.threadId, projectId: ctx.projectId });
-    expect(copied).toContain("A background copy of you brings it up to date after your turns (at most every 10 minutes)");
+    expect(copied).toContain("A background copy of you brings it up to date from this conversation when the user opens the board after your turns did work");
     expect(copied).not.toContain("This thread has none yet");
 
     // bb refuses to fork these threads (their agent can't be forked): they keep their board themselves.
@@ -205,7 +205,7 @@ describe("the status board", () => {
       visibility: "hidden",
       lifecycleOwnerThreadId: ctx.threadId,
       pluginMetadata: { copyOf: ctx.threadId, purpose: "board" },
-      input: [{ type: "text", text: expect.stringContaining("[status board] The thread's last turn just ended") }],
+      input: [{ type: "text", text: expect.stringContaining("[status board] The user opened this thread's status board") }],
     });
     expect(host.harness.sdk.callsTo("threads.send")).toEqual([]);
     expect(await begin()).toEqual({ status: "already-asked" });
@@ -246,10 +246,56 @@ describe("the status board", () => {
     expect(await host.harness.callRpc("board_start", { threadId: "thr_gone", force: false })).toEqual({ status: "failed", message: "thread not found" });
   });
 
-  it("updates the board in a background copy after a turn, at most once every 10 minutes, one copy at a time", async () => {
+  /**
+   * A thread's events as bb lists them (at most 100 a page, newest first with `beforeSeq`, filtered by
+   * type), and helpers that add a turn: a person's message, or bb's wake-up when a child ended
+   * without output, with what the agent did.
+   */
+  function threadEvents(host: ReturnType<typeof createFakePluginHost>) {
+    const events: { seq: number; type: string; scope: unknown; data: unknown }[] = [];
+    let seq = 0;
+    let turns = 0;
+    host.harness.sdk.stub(
+      "threads.events.list",
+      async ({ threadId, types, order, limit, beforeSeq }: { threadId: string; types?: string[]; order?: string; limit?: string; beforeSeq?: string }) => {
+        if (Number(limit ?? 100) > 100) throw new Error("HTTP 400: Thread event limit cannot exceed 100");
+        const own = threadId === ctx.threadId ? events : [];
+        const found = own.filter((event) => (types === undefined || types.includes(event.type)) && (beforeSeq === undefined || event.seq < Number(beforeSeq)));
+        return (order === "desc" ? [...found].reverse() : found).slice(0, Number(limit ?? 100));
+      },
+    );
+    const add = (type: string, data: unknown, turnId: string | null = null) =>
+      events.push({ seq: ++seq, type, scope: turnId === null ? { kind: "thread" } : { kind: "turn", turnId }, data });
+    const turn = (initiator: string, text: string, items: Record<string, unknown>[]) => {
+      const turnId = `t${++turns}`;
+      add("client/turn/requested", { requestId: `creq_${turnId}`, initiator, input: [{ type: "text", text }] });
+      add("turn/started", { providerThreadId: "6157bcc3-7828-44fd-9a29-f42e3e00259d" }, turnId);
+      add("turn/input/accepted", { clientRequestId: `creq_${turnId}` }, turnId);
+      for (const item of items) add("item/completed", { item }, turnId);
+      add("turn/completed", {}, turnId);
+    };
+    return {
+      /** A person asked, and the agent changed a file. */
+      work: () => turn("user", "Fix it", [{ type: "fileChange" }, { type: "agentMessage", text: "Fixed." }]),
+      /** A child ended without output; the agent read its state and said a line. */
+      empty: () =>
+        turn("system", "[bb system]\n\n@thread:thr_child completed:\n\nNo final output was recorded.", [
+          { type: "commandExecution", command: "bb thread show thr_child 2>&1 | sed -n 2p" },
+          { type: "toolCall", tool: "thread_state" },
+          { type: "agentMessage", text: "Still waiting for the child." },
+        ]),
+      /** The agent published the board itself. */
+      board: () => turn("user", "Status?", [{ type: "toolCall", tool: "show_board" }, { type: "agentMessage", text: "On the board." }]),
+    };
+  }
+
+  it("never copies after a turn; brings the board up to date when the user looks at it after work, one copy at a time", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const { host } = await start();
+    const logs: string[] = [];
+    host.bb.log.info = (message: string) => void logs.push(message);
     host.harness.registrations.agentConfigurationProvider!(session(ctx.threadId));
+    const turns = threadEvents(host);
     let next = 0;
     host.harness.sdk.stub("threads.fork", async () => ({ id: `thr_copy0${++next}` }));
     host.harness.sdk.stub("threads.delete", async () => ({ ok: true }));
@@ -257,42 +303,111 @@ describe("the status board", () => {
     const forks = () => host.harness.sdk.callsTo("threads.fork").length;
     const idle = (id: string, text: string | null = "Done.") =>
       host.harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id }), lastAssistantText: text });
+    const look = (explicit = false) => host.harness.callRpc("board_look", { threadId: ctx.threadId, explicit });
+    const board = async () => (await host.harness.callRpc("board_get", { threadId: ctx.threadId, id: null })) as { copy: unknown; behind: boolean };
 
+    // Nothing happened yet: a look copies nothing.
+    expect(await look()).toEqual({ status: "current" });
+    // A turn that did work: no copy, the board is marked out of date and the tab hears of it.
+    turns.work();
     await idle(ctx.threadId);
-    expect(forks()).toBe(1);
-    // The board tab shows the copy as running, and hears when it starts and ends.
-    const copyOf = async () => ((await host.harness.callRpc("board_get", { threadId: ctx.threadId, id: null })) as { copy: unknown }).copy;
-    expect(await copyOf()).toEqual({ purpose: "board", since: expect.any(Number) });
+    expect(forks()).toBe(0);
+    expect(await board()).toMatchObject({ behind: true, copy: null });
     expect(host.harness.realtimeSignals).toContainEqual({ channel: "board-copy", payload: { threadId: ctx.threadId } });
-    // Another turn ends while that copy runs: no second copy now.
-    await idle(ctx.threadId);
+
+    // The user looks: one copy, logged with why; a second look while it runs starts none.
+    expect(await look()).toEqual({ status: "started" });
     expect(forks()).toBe(1);
+    expect(logs).toContain(`copy: started board copy thr_copy01 of ${ctx.threadId} (reason: opened-board)`);
+    expect(await look()).toEqual({ status: "running" });
+    expect(forks()).toBe(1);
+    expect(await board()).toMatchObject({ copy: { purpose: "board", since: expect.any(Number) } });
+
+    // A turn that ends while the copy runs stays out of date after the copy said nothing changed.
     await vi.advanceTimersByTimeAsync(10_000);
-    await idle("thr_copy01", "Board updated.");
+    turns.work();
+    await idle(ctx.threadId);
+    await idle("thr_copy01", "Nothing changed.");
     expect(host.harness.sdk.callsTo("threads.delete").at(-1)?.[0]).toMatchObject({ threadId: "thr_copy01" });
-    expect(await copyOf()).toBeNull();
-    expect(host.harness.realtimeSignals.filter((signal) => signal.channel === "board-copy")).toHaveLength(2);
-    // The turn that ended meanwhile, and the next ones, wait for the gap: one update covers them all.
-    expect(forks()).toBe(1);
-    await idle(ctx.threadId);
-    await vi.advanceTimersByTimeAsync(5 * 60_000);
-    await idle(ctx.threadId);
-    expect(forks()).toBe(1);
-    expect(await host.bb.storage.kv.get(`boardDue:${ctx.threadId}`)).toMatchObject({ at: expect.any(Number) });
-    await vi.advanceTimersByTimeAsync(5 * 60_000);
-    expect(forks()).toBe(2);
-    expect(await host.bb.storage.kv.get(`boardDue:${ctx.threadId}`)).toBeUndefined();
-    await idle("thr_copy02", "Nothing changed.");
-    await vi.advanceTimersByTimeAsync(20 * 60_000);
-    expect(forks()).toBe(2);
+    expect(await board()).toMatchObject({ behind: true, copy: null });
 
-    // Ten minutes after the last copy a turn gets its update at once.
+    // Within ten minutes of the last copy a look waits; Update now does not.
+    expect(await look()).toEqual({ status: "wait", retryAt: expect.any(Number) });
+    expect(forks()).toBe(1);
+    expect(await look(true)).toEqual({ status: "started" });
+    expect(logs).toContain(`copy: started board copy thr_copy02 of ${ctx.threadId} (reason: button)`);
+    // A copy that ends without publishing or saying nothing changed leaves the work out of date.
+    await vi.advanceTimersByTimeAsync(10_000);
+    await idle("thr_copy02", "I could not read the board.");
+    expect(await board()).toMatchObject({ behind: true });
+
+    // A copy that publishes brings the board up to date: the next look copies nothing.
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(await look()).toEqual({ status: "started" });
+    const tool = host.harness.registrations.agentTools.find((candidate) => candidate.name === "show_board")!;
+    const parsed = tool.parse({ content: report("updated") });
+    if (!parsed.ok) throw new Error(parsed.error);
+    await tool.execute(parsed.value, { ...ctx, threadId: "thr_copy03" });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await idle("thr_copy03", "Updated the board.");
+    expect(await board()).toMatchObject({ behind: false });
+    expect(await look()).toEqual({ status: "current" });
+
+    // An empty wake-up leaves the board up to date; a turn in which the agent published the board itself too.
+    turns.empty();
     await idle(ctx.threadId);
+    expect(await board()).toMatchObject({ behind: false });
+    turns.work();
+    turns.board();
+    await idle(ctx.threadId);
+    expect(await board()).toMatchObject({ behind: false });
     expect(forks()).toBe(3);
 
-    // Threads no person reads (spawned by an agent or a plugin) get no copy.
+    // Threads no person reads (spawned by an agent or a plugin) are never marked, so never copied.
     await idle("thr_unread");
-    expect(forks()).toBe(3);
+    expect(await host.bb.storage.kv.get("boardWork:thr_unread")).toBeUndefined();
+  });
+
+  it("forks one copy for looks from several clients at once, and none for an archived thread or one that can't be forked", async () => {
+    const { host } = await start();
+    host.harness.registrations.agentConfigurationProvider!(session(ctx.threadId));
+    const turns = threadEvents(host);
+    let release = () => {};
+    host.harness.sdk.stub("threads.fork", () => new Promise((resolve) => (release = () => resolve({ id: "thr_copy01" }))));
+    const thread = { archivedAt: null as number | null };
+    host.harness.sdk.stub("threads.get", async ({ threadId }: { threadId: string }) => makeThreadResponse({ id: threadId, archivedAt: thread.archivedAt }));
+    turns.work();
+    await host.harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: ctx.threadId }), lastAssistantText: "Done." });
+    const look = () => host.harness.callRpc("board_look", { threadId: ctx.threadId, explicit: false });
+
+    const first = look();
+    const second = look();
+    await vi.waitFor(() => expect(host.harness.sdk.callsTo("threads.fork")).toHaveLength(1));
+    expect(await second).toEqual({ status: "running" });
+    release();
+    expect(await first).toEqual({ status: "started" });
+    expect(host.harness.sdk.callsTo("threads.fork")).toHaveLength(1);
+
+    // A Status started meanwhile is tracked beside the board copy, not over it.
+    host.harness.sdk.stub("threads.fork", async () => ({ id: "thr_status01" }));
+    await host.harness.callRpc("copy_run", { threadId: ctx.threadId, text: "Status", purpose: "status" });
+    host.harness.sdk.stub("threads.archive", async () => ({ ok: true }));
+    await host.harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: "thr_status01" }), lastAssistantText: "**Goal:** ship" });
+    expect(await look()).toEqual({ status: "running" });
+
+    // A copy whose turn failed ends its loader and leaves the work to the next look.
+    host.harness.sdk.stub("threads.delete", async () => ({ ok: true }));
+    await host.harness.behavior.emitThreadEvent("thread.failed", { thread: makeThreadResponse({ id: "thr_copy01" }), error: "boom" });
+    expect(await host.harness.callRpc("board_get", { threadId: ctx.threadId, id: null })).toMatchObject({ copy: null, behind: true });
+
+    thread.archivedAt = 1;
+    expect(await host.harness.callRpc("board_look", { threadId: ctx.threadId, explicit: true })).toEqual({ status: "archived" });
+    host.harness.sdk.stub("threads.fork", async () => {
+      throw new Error("provider does not support fork");
+    });
+    thread.archivedAt = null;
+    expect(await host.harness.callRpc("board_look", { threadId: ctx.threadId, explicit: true })).toEqual({ status: "failed", message: "provider does not support fork" });
+    expect(await look()).toEqual({ status: "not-copied" });
   });
 
   it("keeps a Status copy's report for Your next move until the thread's own agent replies", async () => {
@@ -315,19 +430,23 @@ describe("the status board", () => {
     expect(host.harness.realtimeSignals.filter((signal) => signal.channel === "board-copy").length).toBeGreaterThan(signals);
   });
 
-  it("skips a planned board update of a thread archived while it waited, and keeps one across a reload", async () => {
+  it("turns the old design's planned updates into out-of-date marks across a reload, and knows the copies still running", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const host = createFakePluginHost({ pluginId: "genui" });
     await host.bb.storage.kv.set("boardDue:thr_kept", { at: Date.now() + 60_000 });
-    await host.bb.storage.kv.set("boardDue:thr_gone", { at: Date.now() + 60_000 });
+    await host.bb.storage.kv.set("copy:thr_copy09", { sourceId: "thr_busy", purpose: "board", at: Date.now() });
     await plugin(host.bb);
     host.harness.sdk.stub("threads.fork", async () => ({ id: "thr_copy01" }));
-    host.harness.sdk.stub("threads.get", async ({ threadId }: { threadId: string }) =>
-      makeThreadResponse({ id: threadId, archivedAt: threadId === "thr_gone" ? Date.now() : null }),
-    );
+    host.harness.sdk.stub("threads.get", async ({ threadId }: { threadId: string }) => makeThreadResponse({ id: threadId }));
+    host.harness.sdk.stub("threads.events.list", async () => []);
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(host.harness.sdk.callsTo("threads.fork").map(([args]) => (args as { sourceThreadId: string }).sourceThreadId)).toEqual(["thr_kept"]);
+    expect(host.harness.sdk.callsTo("threads.fork")).toEqual([]);
     expect(await host.bb.storage.kv.list("boardDue:")).toEqual([]);
+    expect(await host.harness.callRpc("board_get", { threadId: "thr_kept", id: null })).toMatchObject({ behind: true });
+    expect(await host.harness.callRpc("board_get", { threadId: "thr_busy", id: null })).toMatchObject({ copy: { purpose: "board" } });
+    await host.bb.storage.kv.set("boardWork:thr_busy", { checkedSeq: 3, behindSeq: 3 });
+    expect(await host.harness.callRpc("board_look", { threadId: "thr_busy", explicit: false })).toEqual({ status: "running" });
+    expect(await host.harness.callRpc("board_look", { threadId: "thr_kept", explicit: false })).toEqual({ status: "started" });
   });
 
   it("puts what a copy publishes on the board of the thread it copies", async () => {
@@ -344,7 +463,7 @@ describe("the status board", () => {
     const result = await host.harness.callAgentTool("show_board", { content: report("from the copy"), kind: "ultrastatus" }, { threadId: "thr_copy01" });
     expect(JSON.stringify(result)).toContain("an Ultrastatus");
     expect((await get(null)).versions).toHaveLength(1);
-    expect(await host.harness.callRpc("board_get", { threadId: "thr_copy01", id: null })).toEqual({ versions: [], shown: null, clearedAt: null, copy: null });
+    expect(await host.harness.callRpc("board_get", { threadId: "thr_copy01", id: null })).toEqual({ versions: [], shown: null, clearedAt: null, copy: null, behind: false });
 
     const cli = await host.harness.runCli(["board"], { threadId: "thr_copy01" });
     expect(cli.stdout).toContain("from the copy");
@@ -521,13 +640,13 @@ describe("the status board", () => {
     expect(broken.isError).toBe(true);
     expect(broken.text).toContain("Nothing was stored");
     expect(broken.text).toContain("ui block 1");
-    expect(await get(null)).toEqual({ versions: [], shown: null, clearedAt: null, copy: null });
+    expect(await get(null)).toEqual({ versions: [], shown: null, clearedAt: null, copy: null, behind: false });
     expect(host.harness.realtimeSignals).toEqual([]);
   });
 
   it("is only another thread's board when asked for that thread", async () => {
     const { show, host } = await start();
     await show({ content: report("first") });
-    expect(await host.harness.callRpc("board_get", { threadId: "thr_other", id: null })).toEqual({ versions: [], shown: null, clearedAt: null, copy: null });
+    expect(await host.harness.callRpc("board_get", { threadId: "thr_other", id: null })).toEqual({ versions: [], shown: null, clearedAt: null, copy: null, behind: false });
   });
 });

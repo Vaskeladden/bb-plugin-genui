@@ -9,6 +9,12 @@
 // header row that takes no space), makes the board the view a thread first
 // opens on, and opens it again when an Ultrastatus lands.
 //
+// A background copy brings the board up to date only when the user looks at
+// it (copies.ts): when the tab comes on screen (the selected tab of an open
+// side panel in a visible window), when the window comes back into focus on
+// it, or on Update now. A thread's turns only mark the board out of date;
+// until a copy brings it in, the tab says so under the header.
+//
 // The board is where the user goes on with the work, not only where they read
 // it: Update and New board ask the agent for a fresh report, and what the user
 // picks in the board's blocks (a step, a decision, a form) is staged in the
@@ -17,7 +23,9 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactElement, type ReactNode } from "react";
 import {
   experimental_useAppPanel,
+  experimental_useTabVisible,
   Markdown,
+  useBbContext,
   useComposers,
   useRealtime,
   useRpc,
@@ -28,7 +36,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
-import { BOARD_CHANNEL, BOARD_COPY_CHANNEL } from "../board-channel";
+import { BOARD_CHANNEL, BOARD_COPY_CHANNEL, COPY_STALE_MS } from "../board-channel";
 import { boardOrigin, boardSegments, boardSignal, kindOf, lastUltrastatus, versionNumber, type BoardMode, type BoardVersion } from "../core/board";
 import { relativeTime } from "../core/project";
 import type { rpcContract } from "../server";
@@ -55,6 +63,8 @@ interface Board {
   readonly clearedAt: number | null;
   /** The background copy working on the board now, if any. */
   readonly copy: Copy | null;
+  /** The thread worked since the board's last update, and a copy would bring it in. */
+  readonly behind: boolean;
 }
 
 interface Copy {
@@ -69,6 +79,12 @@ type Asked =
   | { readonly status: "idle" }
   | { readonly status: "asking"; readonly mode: BoardMode }
   | { readonly status: "asked"; readonly mode: BoardMode }
+  | { readonly status: "failed"; readonly message: string };
+
+/** What became of the last look at the board: a copy started, or why not. */
+type Looked =
+  | { readonly status: "idle" }
+  | { readonly status: "wait"; readonly retryAt: number }
   | { readonly status: "failed"; readonly message: string };
 
 /** What became of asking the agent for a thread's first board. */
@@ -87,6 +103,17 @@ const PRIMARY_BUTTON =
   "min-h-10 cursor-pointer rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50";
 
 const messageOf = (cause: unknown): string => (cause instanceof Error ? cause.message : String(cause));
+
+/** Whether the browser window shows the page (not minimised, not a background browser tab). */
+function useDocumentVisible(): boolean {
+  return useSyncExternalStore(
+    (changed) => {
+      document.addEventListener("visibilitychange", changed);
+      return () => document.removeEventListener("visibilitychange", changed);
+    },
+    () => document.visibilityState === "visible",
+  );
+}
 
 function useNow(): number {
   const [now, setNow] = useState(() => Date.now());
@@ -110,6 +137,13 @@ export function BoardTab({ threadId }: ExperimentalThreadTabProps): ReactElement
   const [started, setStarted] = useState<Started>({ status: "idle" });
   /** Bumped when a background copy for this thread starts or ends, so its loader follows it. */
   const [copyTick, setCopyTick] = useState(0);
+  const [looked, setLooked] = useState<Looked>({ status: "idle" });
+  /** The user sees this tab: the selected tab of an open side panel, in a window on screen. */
+  const tabVisible = experimental_useTabVisible();
+  const documentVisible = useDocumentVisible();
+  const visible = tabVisible && documentVisible;
+  /** The thread the window's route shows: in a split, the focused one. */
+  const focusedThread = useBbContext().threadId;
 
   useRealtime(BOARD_CHANNEL, (payload) => {
     if (boardSignal(payload)?.threadId !== threadId) return;
@@ -136,6 +170,49 @@ export function BoardTab({ threadId }: ExperimentalThreadTabProps): ReactElement
     [rpc, threadId],
   );
 
+  /** The user looks at the board: the server starts a copy when the thread worked since its last update. */
+  const look = useCallback(
+    (explicit: boolean) => {
+      rpc.call("board_look", { threadId, explicit }).then(
+        (result) => {
+          setLooked(result.status === "wait" ? { status: "wait", retryAt: result.retryAt } : result.status === "failed" ? { status: "failed", message: result.message } : { status: "idle" });
+          if (result.status === "started" || result.status === "running") setCopyTick((count) => count + 1);
+        },
+        (cause: unknown) => setLooked({ status: "failed", message: messageOf(cause) }),
+      );
+    },
+    [rpc, threadId],
+  );
+
+  // A look: the tab comes on screen (not a re-render, nor a tab mounted out of sight).
+  useEffect(() => {
+    if (visible) look(false);
+  }, [visible, look]);
+  // A look: the window comes back into focus with this board on screen, on the thread it is focused on.
+  useEffect(() => {
+    if (!visible || (focusedThread !== null && focusedThread !== threadId)) return;
+    const onFocus = (): void => look(false);
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [visible, focusedThread, threadId, look]);
+  // Too soon after the last copy: look again then, while the board stays on screen and the window in focus.
+  useEffect(() => {
+    if (looked.status !== "wait" || !visible) return;
+    let timer: number | undefined = window.setTimeout(() => {
+      timer = undefined;
+      if (document.hasFocus()) look(false);
+    }, Math.max(0, looked.retryAt - Date.now()));
+    const onBlur = (): void => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = undefined;
+    };
+    window.addEventListener("blur", onBlur);
+    return () => {
+      onBlur();
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [looked, visible, look]);
+
   const start = useCallback(
     (force: boolean) => {
       setStarted({ status: "asking" });
@@ -150,10 +227,11 @@ export function BoardTab({ threadId }: ExperimentalThreadTabProps): ReactElement
   const empty = load.status === "ready" && board !== null && board.versions.length === 0;
   /** The newest board is from before the thread's latest clear: the work since gets a new one. */
   const beforeClear = load.status === "ready" && board !== null && board.clearedAt !== null;
-  // A thread from before every thread had a board, or cleared since its board: ask its agent for one, once (the server remembers).
+  // A thread from before every thread had a board, or cleared since its board: ask its agent for one, once (the server remembers),
+  // when the user sees the tab.
   useEffect(() => {
-    if (empty || beforeClear) start(false);
-  }, [empty, beforeClear, start]);
+    if (visible && (empty || beforeClear)) start(false);
+  }, [visible, empty, beforeClear, start]);
 
   useEffect(() => {
     let live = true;
@@ -174,6 +252,12 @@ export function BoardTab({ threadId }: ExperimentalThreadTabProps): ReactElement
   const version = shown === null ? undefined : board?.versions.find((candidate) => candidate.id === shown.id);
   const newest = board?.versions.at(-1);
   const copy = board?.copy ?? null;
+  // A copy that never ends stops counting as running after COPY_STALE_MS: read the board again then, so its loader goes.
+  useEffect(() => {
+    if (copy === null) return;
+    const timer = window.setTimeout(() => setCopyTick((count) => count + 1), Math.max(0, copy.since + COPY_STALE_MS - Date.now()) + 1_000);
+    return () => window.clearTimeout(timer);
+  }, [copy]);
   /** A Status or Ultrastatus already runs: asking again would only start a second one. */
   const reporting = copy !== null && copy.purpose !== "board";
 
@@ -274,6 +358,7 @@ export function BoardTab({ threadId }: ExperimentalThreadTabProps): ReactElement
             {load.status === "failed" && <span className="ml-1.5 text-destructive">Couldn&apos;t refresh: {load.message}</span>}
           </p>
           {copy !== null ? <CopyNote copy={copy} now={now} /> : <RequestNote asked={asked} />}
+          {copy === null && <BehindNote behind={board.behind} looked={looked} onUpdate={() => look(true)} />}
           {board.clearedAt !== null && <StartNote started={started} />}
         </header>
       )}
@@ -300,6 +385,38 @@ function RequestNote({ asked }: { asked: Asked }): ReactElement | null {
     </p>
   );
 }
+
+/**
+ * Says the thread worked since the version shown, which a background copy brings in when the board
+ * is looked at, with a button that brings it in now; and why the last look started no copy.
+ */
+function BehindNote({ behind, looked, onUpdate }: { behind: boolean; looked: Looked; onUpdate: () => void }): ReactElement | null {
+  if (looked.status === "failed") {
+    return (
+      <p role="alert" className="m-0 mt-1 text-xs text-destructive">
+        Couldn&apos;t update the board: {looked.message}{" "}
+        <button type="button" onClick={onUpdate} className="cursor-pointer underline">
+          Try again
+        </button>
+      </p>
+    );
+  }
+  if (!behind) return null;
+  return (
+    <p role="status" className="m-0 mt-1 flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
+      <span>
+        The agent has worked since this version.
+        {looked.status === "wait" ? ` It updates at ${CLOCK.format(looked.retryAt)} while the board is open.` : ""}
+      </span>
+      <button type="button" onClick={onUpdate} className={SMALL_BUTTON}>
+        <Icon name="RefreshCw" className="size-3.5" />
+        Update now
+      </button>
+    </p>
+  );
+}
+
+const CLOCK = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 
 const COPY_WORK: Record<Copy["purpose"], string> = {
   board: "Checking whether the board needs an update",
