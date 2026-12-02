@@ -13,8 +13,16 @@
 // thread from costing a copy per turn.
 // A thread whose agent can't be forked (bb refuses the fork) keeps doing its
 // board itself: `canCopy` says so, and the instructions follow it.
+// Claude Code writes a fork as a new session, a full copy of the conversation
+// in ~/.claude/projects/<folder>/<session id>.jsonl (and a <session id>/ folder
+// beside it), which deleting the thread leaves behind. A deleted board copy's
+// session is deleted with it: one per turn would fill the disk. A Status or
+// Ultrastatus copy is archived, so its session stays.
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { lstat, readdir, rm } from "node:fs/promises";
+import { homedir } from "node:os";
+import path from "node:path";
 import { z } from "zod";
 import { BOARD_COPY_CHANNEL } from "./board-channel";
 import { BOARD_COPY_REQUEST } from "./instructions";
@@ -48,7 +56,59 @@ type CopyRecord = z.infer<typeof recordSchema>;
 
 export type CopyResult = { ok: true; copyId: string } | { ok: false; message: string };
 
-export function createCopies(bb: BbPluginApi, { isPersonThread }: { isPersonThread: (threadId: string) => boolean }) {
+/** A Claude Code session id. */
+export const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The provider whose forks leave a session file behind. */
+const CLAUDE_CODE = "claude-code";
+/** The thread events that name a thread's provider session. */
+const SESSION_EVENTS = ["thread/identity", "turn/started"] as const;
+
+/**
+ * What to delete of a board copy's Claude Code session: each `<folder>/<session id>.jsonl` found in
+ * `projectsDir`, and the `<session id>/` folder beside it. Nothing when `sessionId` is not a session id or
+ * is one the source thread has used; never a path that is not exactly one folder below `projectsDir`.
+ */
+export function sessionLeftovers(projectsDir: string, sessionId: string, sourceSessionIds: ReadonlySet<string>, foundFiles: readonly string[]): string[] {
+  if (!SESSION_ID.test(sessionId) || sourceSessionIds.has(sessionId)) return [];
+  const root = path.resolve(projectsDir);
+  const paths: string[] = [];
+  for (const found of foundFiles) {
+    const file = path.resolve(found);
+    const parts = path.relative(root, file).split(path.sep);
+    if (parts.length !== 2 || parts[0] === "" || parts[0] === "." || parts[0] === ".." || parts[1] !== `${sessionId}.jsonl`) continue;
+    paths.push(file, path.join(root, parts[0], sessionId));
+  }
+  return paths;
+}
+
+/** The session files `<folder>/<session id>.jsonl` one folder below `projectsDir`; plain files only. */
+async function findSessionFiles(projectsDir: string, sessionId: string): Promise<string[]> {
+  const found: string[] = [];
+  for (const folder of await readdir(projectsDir, { withFileTypes: true })) {
+    if (!folder.isDirectory()) continue;
+    const file = path.join(projectsDir, folder.name, `${sessionId}.jsonl`);
+    if ((await lstat(file).catch(() => null))?.isFile() === true) found.push(file);
+  }
+  return found;
+}
+
+/** Bytes under a path, symlinks not followed; 0 when it does not exist. */
+async function bytesOf(target: string): Promise<number> {
+  const info = await lstat(target).catch(() => null);
+  if (info === null) return 0;
+  if (!info.isDirectory()) return info.size;
+  let total = 0;
+  for (const name of await readdir(target)) total += await bytesOf(path.join(target, name));
+  return total;
+}
+
+export function createCopies(
+  bb: BbPluginApi,
+  {
+    isPersonThread,
+    claudeProjectsDir = path.join(homedir(), ".claude", "projects"),
+  }: { isPersonThread: (threadId: string) => boolean; claudeProjectsDir?: string },
+) {
   /** copy id → its record; mirrored in kv so a reload still knows its copies. */
   const known = new Map<string, CopyRecord>();
   /** source id → the copy running for it and when it started. */
@@ -74,6 +134,51 @@ export function createCopies(bb: BbPluginApi, { isPersonThread }: { isPersonThre
     if (!parsed.success) return null;
     known.set(copyId, parsed.data);
     return parsed.data;
+  }
+
+  /** The provider session ids a thread's events name; empty when none. */
+  async function sessionIdsOf(threadId: string): Promise<Set<string>> {
+    const events = await bb.sdk.threads.events.list({ threadId, types: [...SESSION_EVENTS], order: "desc", limit: "1000" });
+    const ids = new Set<string>();
+    for (const event of events) {
+      const id = (event.data as { providerThreadId?: unknown } | null)?.providerThreadId;
+      if (typeof id === "string") ids.add(id);
+    }
+    return ids;
+  }
+
+  /** A board copy's Claude Code session ids, read while the copy still exists; null when it has none to delete. */
+  async function copySessionIds(copyId: string, providerId: string): Promise<Set<string> | null> {
+    if (providerId !== CLAUDE_CODE) return null;
+    try {
+      const ids = await sessionIdsOf(copyId);
+      return ids.size === 0 ? null : ids;
+    } catch (cause) {
+      bb.log.warn(`copy: could not read ${copyId}'s session id, its session file stays: ${error(cause)}`);
+      return null;
+    }
+  }
+
+  /** Deletes a deleted board copy's session files; never the source's, and never throws. */
+  async function deleteSessions(copyId: string, sourceId: string, sessionIds: ReadonlySet<string>): Promise<void> {
+    try {
+      // The source's own session ids: a copy that reused one of them (no fork of the session) keeps it.
+      const sourceIds = await sessionIdsOf(sourceId);
+      for (const sessionId of sessionIds) {
+        if (!SESSION_ID.test(sessionId) || sourceIds.has(sessionId)) continue;
+        const paths = sessionLeftovers(claudeProjectsDir, sessionId, sourceIds, await findSessionFiles(claudeProjectsDir, sessionId));
+        if (paths.length === 0) continue;
+        let bytes = 0;
+        for (const target of paths) {
+          const size = await bytesOf(target);
+          await rm(target, { recursive: true, force: true });
+          bytes += size;
+        }
+        bb.log.info(`copy: deleted ${copyId}'s Claude session ${sessionId}, ${bytes} bytes freed`);
+      }
+    } catch (cause) {
+      bb.log.warn(`copy: could not delete ${copyId}'s Claude session file: ${error(cause)}`);
+    }
   }
 
   async function run(sourceId: string, text: string, purpose: CopyPurpose): Promise<CopyResult> {
@@ -164,12 +269,21 @@ export function createCopies(bb: BbPluginApi, { isPersonThread }: { isPersonThre
           if (running.get(record.sourceId)?.copyId === thread.id) running.delete(record.sourceId);
           bb.realtime.publish(BOARD_COPY_CHANNEL, { threadId: record.sourceId });
         }
+        // A board copy's session id, read before the copy is deleted, so its session file goes with it.
+        const sessionIds = record.purpose === "board" ? await copySessionIds(thread.id, thread.providerId) : null;
         known.delete(thread.id);
         await bb.storage.kv.delete(copyKey(thread.id));
         // A board copy is done once it published: deleted, or one hidden thread would pile up per turn.
         // A Status or Ultrastatus copy is archived: the thread's agent reads its report when the user answers it.
         const done = record.purpose === "board" ? bb.sdk.threads.delete({ threadId: thread.id, childThreadsConfirmed: true }) : bb.sdk.threads.archive({ threadId: thread.id });
-        await done.catch((cause: unknown) => bb.log.warn(`copy: could not put ${thread.id} away: ${error(cause)}`));
+        const putAway = await done.then(
+          () => true,
+          (cause: unknown) => {
+            bb.log.warn(`copy: could not put ${thread.id} away: ${error(cause)}`);
+            return false;
+          },
+        );
+        if (putAway && sessionIds !== null) await deleteSessions(thread.id, record.sourceId, sessionIds);
         if (again.delete(record.sourceId)) await updateBoard(record.sourceId);
         return;
       }
