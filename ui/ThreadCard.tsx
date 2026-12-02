@@ -16,9 +16,13 @@ type Sdk = ReturnType<typeof useSdk>;
 /** The provider found on this page load; null until one is found, so an empty or failed discovery runs again on the next mount. */
 let discovery: Promise<string | null> | null = null;
 
+/** The provider once found, so a remount (the window coming back) draws the card at once instead of after discovery. */
+let foundProvider: string | null = null;
+
 /** For tests: forget the provider found. */
 export function resetThreadCardDiscovery(): void {
   discovery = null;
+  foundProvider = null;
 }
 
 function discoverProvider(sdk: Sdk): Promise<string | null> {
@@ -30,14 +34,15 @@ function discoverProvider(sdk: Sdk): Promise<string | null> {
   })().catch(() => null);
   discovery = found;
   void found.then((pluginId) => {
-    if (pluginId === null && discovery === found) discovery = null;
+    if (pluginId !== null) foundProvider = pluginId;
+    else if (discovery === found) discovery = null;
   });
   return found;
 }
 
 export function ThreadCard({ threadId }: { threadId: string }): ReactElement | null {
   const sdk = useSdk();
-  const [pluginId, setPluginId] = useState<string | null>(null);
+  const [pluginId, setPluginId] = useState<string | null>(() => foundProvider);
   useEffect(() => {
     let live = true;
     void discoverProvider(sdk).then((found) => {

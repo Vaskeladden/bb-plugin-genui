@@ -126,6 +126,18 @@ describe("the thread card", () => {
     expect(bb.state.discoveries).toHaveLength(1);
   });
 
+  it("draws the card at once on a remount once a provider was found", async () => {
+    await render();
+    expect(container.querySelector("[data-thread-card]")).not.toBeNull();
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    // No settling: the first render already has the provider.
+    act(() => root.render(<ThreadCard threadId={THREAD} />));
+    expect(container.querySelector("[data-thread-card]")).not.toBeNull();
+    expect(bb.state.discoveries).toHaveLength(1);
+  });
+
   it("renders nothing while loading, on an error before any good read, on null and on an answer that breaks the contract", async () => {
     bb.state.query = { data: undefined, error: null, isLoading: true };
     await render();
