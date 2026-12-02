@@ -125,7 +125,7 @@ describe("the thread card", () => {
     expect(bb.state.discoveries).toHaveLength(1);
   });
 
-  it("renders nothing while loading, on an error, on null and on an answer that breaks the contract", async () => {
+  it("renders nothing while loading, on an error before any good read, on null and on an answer that breaks the contract", async () => {
     bb.state.query = { data: undefined, error: null, isLoading: true };
     await render();
     expect(container.innerHTML).toBe("");
@@ -134,9 +134,6 @@ describe("the thread card", () => {
     await render();
     expect(container.innerHTML).toBe("");
 
-    bb.state.query = { data: SAMPLE, error: new Error("refresh failed"), isLoading: false };
-    await render();
-    expect(container.innerHTML).toBe("");
 
     bb.state.query = { data: null, error: null, isLoading: false };
     await render();
@@ -145,6 +142,12 @@ describe("the thread card", () => {
     bb.state.query = { data: { ...SAMPLE, sections: "none" }, error: null, isLoading: false };
     await render();
     expect(container.innerHTML).toBe("");
+  });
+
+  it("keeps the last good card when a later refresh fails", async () => {
+    bb.state.query = { data: SAMPLE, error: new Error("refresh failed"), isLoading: false };
+    await render();
+    expect(container.querySelector("[data-thread-card] h2")?.textContent).toBe("Invoices go out twice");
   });
 
   it("draws the header, chips, links and sections in order", async () => {

@@ -2,7 +2,8 @@
 // about the thread (core/thread-card.ts), read live through bb's shared query
 // cache, so it refreshes when the provider invalidates the "thread-card" tag.
 // The first provider bb discovers (by plugin id) supplies it. The card draws
-// nothing while it loads, when no plugin provides one, on an error, on null
+// nothing while it loads, when no plugin provides one, on an error before any
+// good read (a failed refresh keeps the last good card), on null
 // and on an answer that doesn't fit the contract: it never stands in the way
 // of the board.
 import { useEffect, useMemo, useState, type ReactElement } from "react";
@@ -58,7 +59,8 @@ function ThreadCardRead({ pluginId, threadId }: { pluginId: string; threadId: st
     const parsed = threadCardSchema.safeParse(query.data);
     return parsed.success ? parsed.data : null;
   }, [query.data]);
-  if (query.error !== null || card === null) return null;
+  // bb keeps the last good answer through a failed refresh, so only an error before any good read hides the card.
+  if (card === null) return null;
   return <CardView card={card} />;
 }
 
