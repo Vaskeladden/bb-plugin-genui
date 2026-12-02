@@ -157,6 +157,15 @@ describe("a board's text", () => {
     ]);
   });
 
+  it("takes a ```progress block out of the prose, to be drawn as bars", () => {
+    const content = ["Where we are:", "```progress", "[██████░░░░] Build   60%  ← here", "```", "Next: ship."].join("\n");
+    expect(boardSegments(content)).toEqual([
+      { kind: "markdown", text: "Where we are:" },
+      { kind: "progress", code: "[██████░░░░] Build   60%  ← here" },
+      { kind: "markdown", text: "Next: ship." },
+    ]);
+  });
+
   it("is empty for blank text", () => {
     expect(boardSegments("  \n")).toEqual([]);
   });

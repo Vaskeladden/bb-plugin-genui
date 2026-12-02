@@ -11,3 +11,111 @@
   animation: none !important;
   transition: none !important;
 }
+
+/* A status board's ```progress block (ui/ProgressBars.tsx): the same bars jb-flow draws in the chat. */
+.genui-progress {
+  --genui-progress-done: var(--success, oklch(0.72 0.15 150));
+  --genui-progress-doing: var(--primary);
+  --genui-progress-waiting: var(--warning, oklch(0.78 0.15 75));
+  --genui-progress-auto: oklch(0.7 0.12 240);
+  --genui-progress-rainbow: linear-gradient(90deg, #ff5f6d, #ffb347, #f7e463, #5fd38d, #4fc3f7, #8c7bff, #ff6ec7, #ff5f6d);
+  display: grid;
+  gap: 6px;
+  margin: 0.5em 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 0.9em;
+  line-height: 1.35;
+}
+.genui-progress-row {
+  display: grid;
+  grid-template-columns: 4.5rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+}
+.genui-progress-bar {
+  position: relative;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--muted-foreground) 22%, transparent);
+}
+.genui-progress-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+  background: var(--muted-foreground);
+}
+.genui-progress-label { overflow-wrap: anywhere; }
+.genui-progress-status {
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+.genui-progress-here { color: var(--genui-progress-doing); font-weight: 600; }
+.genui-progress-note { color: var(--muted-foreground); }
+
+.genui-progress-row[data-tone="done"] .genui-progress-fill { background: var(--genui-progress-done); }
+.genui-progress-row[data-tone="done"] .genui-progress-status { color: var(--genui-progress-done); }
+.genui-progress-row[data-tone="done"] .genui-progress-label { color: var(--muted-foreground); }
+.genui-progress-row[data-tone="doing"] .genui-progress-fill { background: var(--genui-progress-doing); }
+.genui-progress-row[data-tone="doing"] .genui-progress-status { color: var(--foreground); }
+.genui-progress-row[data-tone="waiting"] .genui-progress-fill { background: var(--genui-progress-waiting); }
+.genui-progress-row[data-tone="waiting"] .genui-progress-status { color: var(--genui-progress-waiting); }
+.genui-progress-row[data-tone="todo"] .genui-progress-label { color: var(--muted-foreground); }
+.genui-progress-row[data-here] .genui-progress-label { font-weight: 600; }
+
+/* A step that happens by itself (CI, an automatic merge, a timer): the whole bar breathes in calm blue. */
+.genui-progress-row[data-tone="auto"]:not([data-working]) .genui-progress-fill {
+  background: var(--genui-progress-auto);
+  animation: genui-progress-breathe 2.4s ease-in-out infinite;
+}
+.genui-progress-row[data-tone="auto"]:not([data-working]) .genui-progress-label,
+.genui-progress-row[data-tone="auto"]:not([data-working]) .genui-progress-status { color: var(--genui-progress-auto); }
+@keyframes genui-progress-breathe {
+  0%, 100% { opacity: 0.25; }
+  50% { opacity: 0.75; }
+}
+
+/* A step that waits for the reader's answer: an amber outline on an empty bar, a raised hand and bold words. */
+.genui-progress-row[data-tone="you"]:not([data-working]) .genui-progress-bar {
+  background: transparent;
+  outline: 2px solid var(--genui-progress-waiting);
+  outline-offset: -2px;
+}
+.genui-progress-row[data-tone="you"]:not([data-working]) .genui-progress-label { font-weight: 700; }
+.genui-progress-row[data-tone="you"]:not([data-working]) .genui-progress-status { color: var(--genui-progress-waiting); font-weight: 600; }
+
+/* A child thread working right now: the bar and the words shimmer in rainbow colours. */
+.genui-progress-row[data-working] .genui-progress-fill {
+  min-width: 18%;
+  background: var(--genui-progress-rainbow);
+  background-size: 200% 100%;
+  animation: genui-progress-rainbow 3s linear infinite;
+}
+.genui-progress-row[data-working] .genui-progress-label,
+.genui-progress-row[data-working] .genui-progress-status,
+.genui-progress-note[data-working] {
+  background-image: var(--genui-progress-rainbow);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font-weight: 600;
+  animation: genui-progress-rainbow 3s linear infinite;
+}
+@keyframes genui-progress-rainbow {
+  from { background-position: 0% 50%; }
+  to { background-position: 200% 50%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .genui-progress-row[data-tone="auto"]:not([data-working]) .genui-progress-fill { animation: none; opacity: 0.5; }
+  .genui-progress-row[data-working] .genui-progress-fill,
+  .genui-progress-row[data-working] .genui-progress-label,
+  .genui-progress-row[data-working] .genui-progress-status,
+  .genui-progress-note[data-working] { animation: none; }
+}
