@@ -44,8 +44,9 @@ const SAMPLE: Card = {
   chips: [
     { text: "In progress", color: "#22c55e", title: "Status" },
     { text: "High", color: null, title: null },
+    { text: "Blocked", color: "red", title: null },
   ],
-  links: [{ label: "Tracker", url: "https://example.test/b530" }],
+  links: [{ label: "Issue", url: "https://example.test/b530" }],
   sections: [
     { heading: "What", text: "The second run sends again.", note: "Seen twice\nlast on Monday", list: [], links: [], attention: false },
     { heading: "Waiting on you", text: "Pick a fix.", note: "", list: ["Read the log", "Answer the question"], links: [], attention: true },
@@ -70,7 +71,7 @@ async function render(): Promise<void> {
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   resetThreadCardDiscovery();
-  bb.state.discover = async () => [provider("vaskeladden-bb")];
+  bb.state.discover = async () => [provider("example-provider")];
   bb.state.discoveries = [];
   bb.state.query = { data: SAMPLE, error: null, isLoading: false };
   bb.state.queries = [];
@@ -94,7 +95,7 @@ describe("the thread card", () => {
 
     act(() => root.unmount());
     root = createRoot(container);
-    bb.state.discover = async () => [provider("vaskeladden-bb")];
+    bb.state.discover = async () => [provider("example-provider")];
     await render();
     expect(bb.state.discoveries).toHaveLength(2);
     expect(container.querySelector("[data-thread-card]")).not.toBeNull();
@@ -109,7 +110,7 @@ describe("the thread card", () => {
 
     act(() => root.unmount());
     root = createRoot(container);
-    bb.state.discover = async () => [provider("vaskeladden-bb")];
+    bb.state.discover = async () => [provider("example-provider")];
     await render();
     expect(container.querySelector("[data-thread-card]")).not.toBeNull();
   });
@@ -165,11 +166,13 @@ describe("the thread card", () => {
     expect(chips[1].textContent).toBe("High");
     expect(chips[1].hasAttribute("title")).toBe(false);
     expect(chips[1].style.backgroundColor).toBe("");
+    // Any CSS colour works, not only #rrggbb.
+    expect(container.innerHTML).toContain("color-mix(in srgb, red 20%, transparent)");
 
-    const tracker = card!.querySelector<HTMLAnchorElement>('a[href="https://example.test/b530"]');
-    expect(tracker?.textContent).toBe("Tracker");
-    expect(tracker?.target).toBe("_blank");
-    expect(tracker?.rel).toBe("noreferrer");
+    const issue = card!.querySelector<HTMLAnchorElement>('a[href="https://example.test/b530"]');
+    expect(issue?.textContent).toBe("Issue");
+    expect(issue?.target).toBe("_blank");
+    expect(issue?.rel).toBe("noreferrer");
 
     const sections = [...card!.querySelectorAll("[data-section]")];
     expect(sections.map((section) => section.querySelector("h3")?.textContent)).toEqual(["What", "Waiting on you", "PRs"]);

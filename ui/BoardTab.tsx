@@ -370,7 +370,7 @@ export function BoardTab({ threadId }: ExperimentalThreadTabProps): ReactElement
         </header>
       )}
       <div className={cn("min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3")}>
-        {tabVisible && <ThreadCard threadId={threadId} />}
+        {visible && <ThreadCard threadId={threadId} />}
         {body}
       </div>
       <BoardAnswers threadId={threadId} />

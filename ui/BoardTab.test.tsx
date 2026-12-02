@@ -224,6 +224,18 @@ describe("the Status board tab", () => {
     expect(container.querySelector("[data-thread-card]")).toBeNull();
   });
 
+  it("reads no thread card while the window is in the background", async () => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    try {
+      await renderTab();
+      expect(container.querySelector("[data-thread-card]")).toBeNull();
+    } finally {
+      Reflect.deleteProperty(document, "visibilityState");
+    }
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    expect(container.querySelector("[data-thread-card]")).not.toBeNull();
+  });
+
   it("asks the agent for a first board, once, when the thread has none", async () => {
     await renderTab();
     expect(container.textContent).toContain("No status board yet");

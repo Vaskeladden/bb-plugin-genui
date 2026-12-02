@@ -82,7 +82,7 @@ function CardView({ card }: { card: Card }): ReactElement {
               data-chip=""
               title={chip.title ?? undefined}
               className={CHIP}
-              style={chip.color === null ? undefined : { backgroundColor: `${chip.color}33` }}
+              style={chip.color === null ? undefined : { backgroundColor: `color-mix(in srgb, ${chip.color} 20%, transparent)` }}
             >
               {chip.text}
             </span>
