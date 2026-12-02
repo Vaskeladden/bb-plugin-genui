@@ -439,16 +439,21 @@ export default async function plugin(bb: BbPluginApi) {
       return null;
     }
   }
+  const publishing = new Map<string, Promise<unknown>>();
+  /** Runs `task` after every earlier publish of this thread's board. */
+  function publishingInOrder<T>(threadId: string, task: () => Promise<T>): Promise<T> {
+    const next = (publishing.get(threadId) ?? Promise.resolve()).then(task, task);
+    const tail = next.catch(() => undefined);
+    publishing.set(threadId, tail);
+    void tail.then(() => publishing.get(threadId) === tail && publishing.delete(threadId));
+    return next;
+  }
   /** Checks every block of a board and stores it as a version; a failed check stores nothing. For the show_board tool and `bb genui show-board`. */
   async function publishBoard(
     threadId: string,
     { content, title, mode, kind }: { content: string; title: string | null; mode: BoardMode; kind: BoardKind },
     copyId: string | null = null,
   ): Promise<{ ok: boolean; text: string }> {
-    // A board copy forked before the board's newest version would put older news over it.
-    if (copyId !== null && !(await copies.mayPublish(copyId, (await boards.versions(threadId)).at(-1)?.at ?? null))) {
-      return { ok: false, text: "A newer board was published after this copy started; nothing was stored. End your turn without publishing." };
-    }
     const segments = boardSegments(content);
     if (segments.length === 0) return { ok: false, text: "The board is empty: nothing was stored." };
     const failures: string[] = [];
@@ -471,9 +476,21 @@ export default async function plugin(bb: BbPluginApi) {
         text: `Nothing was stored: ${failures.length} block${failures.length === 1 ? "" : "s"} failed the check. Fix and publish again.\n\n${failures.join("\n\n")}`,
       };
     }
-    // An update after the thread's latest clear starts a new board: the old one is from before it.
-    const [chat, clear] = await Promise.all([newestChatMessage(threadId), latestClear(threadId)]);
-    const { added, versions } = await boards.publish(threadId, { content, title, mode, kind, chat, clearedAt: clear?.at ?? null });
+    // One publish of a thread's board at a time, so what a copy checks below is still so when it stores.
+    const stored = await publishingInOrder(threadId, async () => {
+      // An update after the thread's latest clear starts a new board: the old one is from before it.
+      const [chat, clear] = await Promise.all([newestChatMessage(threadId), latestClear(threadId)]);
+      // A board copy forked before the board's newest version, or before the thread was cleared, would put older news over it.
+      if (copyId !== null) {
+        const newest = Math.max((await boards.versions(threadId)).at(-1)?.at ?? -1, clear?.at ?? -1);
+        if (!(await copies.mayPublish(copyId, newest < 0 ? null : newest))) return null;
+      }
+      return boards.publish(threadId, { content, title, mode, kind, chat, clearedAt: clear?.at ?? null });
+    });
+    if (stored === null) {
+      return { ok: false, text: "A newer board was published, or the thread was cleared, after this copy started; nothing was stored. End your turn without publishing." };
+    }
+    const { added, versions } = stored;
     boardThreads.add(threadId);
     boardsBeforeClear.delete(threadId);
     const what = kind === "ultrastatus" ? "an Ultrastatus" : "an update (not checked again)";

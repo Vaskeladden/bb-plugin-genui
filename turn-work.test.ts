@@ -63,6 +63,8 @@ describe("what a thread's turns did for its board", () => {
     expect(turnsWork(turns({ initiator: "user", inputs: ["go"], items: [shell("git push && bb genui show-board b.md", stored)] }))).toBe("work");
     expect(turnsWork(turns({ initiator: "user", inputs: ["go"], items: [shell("bb genui show-board b.md", "Nothing was stored: 1 block failed the check.")] }))).toBe("work");
     expect(turnsWork(turns({ initiator: "user", inputs: ["go"], items: [shell("bb genui board", stored)] }))).toBe("work");
+    // Another thread's board: this one's is no more current for it.
+    expect(turnsWork(turns({ initiator: "user", inputs: ["go"], items: [shell("bb genui show-board b.md --thread thr_other", stored)] }))).toBe("work");
   });
 
   it("lets the newest turn that did something decide, and reads only the turns after a seq", () => {
