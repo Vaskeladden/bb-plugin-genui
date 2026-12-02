@@ -31,16 +31,35 @@ const bb = vi.hoisted(() => {
     createdAt: Date.now(),
     /** bb's thread list, for which child threads are working. */
     threads: [] as { id: string; status: string }[],
+    /** Whether bb shows the tab: the selected tab of an open side panel. */
+    tabVisible: true,
+    /** The thread the window's route shows. */
+    focusedThread: null as string | null,
+    /** What the tab asked board_look for, and what the server answers. */
+    looks: [] as unknown[],
+    lookResult: { status: "current" } as { status: string; retryInMs?: number; message?: string },
+    /** Whether the thread worked since its board's last update, as board_get reports it. */
+    behind: false,
   };
+  const visibility = new Set<() => void>();
   return {
     state,
     handlers,
     publish: (payload: unknown) => handlers.forEach((handler) => handler(payload)),
+    visibility,
+    setTabVisible(visible: boolean) {
+      state.tabVisible = visible;
+      visibility.forEach((changed) => changed());
+    },
     rpc: {
       call: async (method: string, input: { threadId: string; id: string | null }) => {
         if (method === "board_request") {
           state.requests.push(input);
           return state.requestResult;
+        }
+        if (method === "board_look") {
+          state.looks.push(input);
+          return state.lookResult;
         }
         if (method === "board_start") {
           state.starts.push(input);
@@ -48,7 +67,7 @@ const bb = vi.hoisted(() => {
         }
         const { id } = input;
         const shownId = id ?? state.versions.at(-1)?.id ?? null;
-        return { versions: state.versions, shown: shownId === null ? null : { id: shownId, content: state.contents[shownId] ?? "" }, clearedAt: state.clearedAt, copy: state.copy };
+        return { versions: state.versions, shown: shownId === null ? null : { id: shownId, content: state.contents[shownId] ?? "" }, clearedAt: state.clearedAt, copy: state.copy, behind: state.behind };
       },
     },
     panel: {
@@ -61,7 +80,7 @@ const bb = vi.hoisted(() => {
 });
 
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
-  const { useEffect } = await import("react");
+  const { useEffect, useSyncExternalStore } = await import("react");
   return {
     ...(await importOriginal<typeof PluginSdkApp>()),
     useComposers: () => bb.state.composers,
@@ -79,6 +98,15 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
     Markdown: ({ content }: { content: string }) => <p data-markdown="">{content}</p>,
     experimental_Icon: () => <span aria-hidden="true" />,
     experimental_useSidebarThreads: () => ({ threads: bb.state.threads }),
+    experimental_useTabVisible: () =>
+      useSyncExternalStore(
+        (changed) => {
+          bb.visibility.add(changed);
+          return () => void bb.visibility.delete(changed);
+        },
+        () => bb.state.tabVisible,
+      ),
+    useBbContext: () => ({ projectId: null, threadId: bb.state.focusedThread }),
   };
 });
 vi.mock("./useSuperseded", () => ({ useSuperseded: () => null, useReplyIndex: () => null }));
@@ -159,6 +187,11 @@ beforeEach(() => {
   bb.state.startResult = { status: "asked" };
   bb.state.composers = [];
   bb.state.threads = [];
+  bb.state.tabVisible = true;
+  bb.state.focusedThread = null;
+  bb.state.looks = [];
+  bb.state.lookResult = { status: "current" };
+  bb.state.behind = false;
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -311,6 +344,117 @@ describe("the Status board tab", () => {
     await settle();
     expect(container.textContent).toContain("third block");
     expect(container.querySelector("header")?.textContent).toContain("v3 ·");
+  });
+});
+
+describe("bringing the board up to date when the user looks at it", () => {
+  const looks = () => bb.state.looks.length;
+  const hasBoard = () => {
+    bb.state.versions = [version("a", "a", "Launch", 1_000)];
+    bb.state.contents = { a: report("first") };
+  };
+
+  it("looks once when the tab comes on screen, not while it is out of sight or on a re-render", async () => {
+    hasBoard();
+    bb.state.tabVisible = false;
+    await renderTab();
+    expect(looks()).toBe(0);
+    act(() => bb.setTabVisible(true));
+    await settle();
+    expect(bb.state.looks).toEqual([{ threadId: THREAD, explicit: false }]);
+    await renderTab();
+    expect(looks()).toBe(1);
+    act(() => bb.setTabVisible(false));
+    act(() => bb.setTabVisible(true));
+    await settle();
+    expect(looks()).toBe(2);
+  });
+
+  it("looks when the window comes back into focus on this board, never for another thread or a hidden tab", async () => {
+    hasBoard();
+    await renderTab();
+    expect(looks()).toBe(1);
+    act(() => void window.dispatchEvent(new Event("focus")));
+    await settle();
+    expect(looks()).toBe(2);
+    bb.state.focusedThread = "thr_other";
+    await renderTab();
+    act(() => void window.dispatchEvent(new Event("focus")));
+    await settle();
+    expect(looks()).toBe(2);
+    bb.state.focusedThread = THREAD;
+    act(() => bb.setTabVisible(false));
+    act(() => void window.dispatchEvent(new Event("focus")));
+    await settle();
+    expect(looks()).toBe(2);
+  });
+
+  it("only reads the board again when the thread's turns mark it out of date, and offers Update now", async () => {
+    hasBoard();
+    await renderTab();
+    expect(container.textContent).not.toContain("The agent has worked since this version");
+    bb.state.behind = true;
+    act(() => bb.publish({ threadId: THREAD }));
+    await settle();
+    expect(looks()).toBe(1);
+    expect(container.querySelector("header")?.textContent).toContain("The agent has worked since this version.");
+    act(() => button("Update now")?.click());
+    await settle();
+    expect(bb.state.looks.at(-1)).toEqual({ threadId: THREAD, explicit: true });
+  });
+
+  it("says when a look that came too soon updates the board, and looks again then unless the window lost focus", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      hasBoard();
+      bb.state.behind = true;
+      bb.state.lookResult = { status: "wait", retryInMs: 5 * 60_000 };
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      await renderTab();
+      expect(container.querySelector("header")?.textContent).toContain("It updates at");
+      await act(async () => void vi.advanceTimersByTime(5 * 60_000));
+      expect(looks()).toBe(2);
+      act(() => void window.dispatchEvent(new Event("blur")));
+      await act(async () => void vi.advanceTimersByTime(10 * 60_000));
+      expect(looks()).toBe(2);
+      // A server that keeps saying «too soon» (a client clock ahead of it) is asked at most every 5 seconds.
+      bb.state.lookResult = { status: "wait", retryInMs: 0 };
+      act(() => void window.dispatchEvent(new Event("focus")));
+      await settle();
+      const before = looks();
+      await act(async () => void vi.advanceTimersByTime(4_000));
+      expect(looks()).toBe(before);
+      await act(async () => void vi.advanceTimersByTime(1_500));
+      expect(looks()).toBe(before + 1);
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks for a first board only while the tab is on screen", async () => {
+    bb.state.tabVisible = false;
+    await renderTab();
+    expect(bb.state.starts).toEqual([]);
+    act(() => bb.setTabVisible(true));
+    await settle();
+    expect(bb.state.starts).toEqual([{ threadId: THREAD, force: false }]);
+  });
+
+  it("reads the board again when a copy that never ended stops counting as running, so its loader goes", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      hasBoard();
+      bb.state.copy = { purpose: "board", since: Date.now() - 29 * 60_000 };
+      await renderTab();
+      expect(container.textContent).toContain("Checking whether the board needs an update");
+      bb.state.copy = null;
+      await act(async () => void vi.advanceTimersByTime(2 * 60_000));
+      await settle();
+      expect(container.textContent).not.toContain("Checking whether the board needs an update");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

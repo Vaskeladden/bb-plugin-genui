@@ -608,6 +608,20 @@ pilot stored.
     a version this browser has not opened it for. A board's blocks are the
     same `Fence` a reply's are, under the message id `board:<version>`, which
     BB's outline never lists, so they never count as answered.
+  - `copies.ts`: background copies, hidden forks of a thread that write its
+    board (a board update, a Status, an Ultrastatus), so its agent is never
+    interrupted. A copy re-reads the whole conversation, so a board update runs
+    only when the user looks at the board: after each turn of a thread a
+    person reads, `turn-work.ts` classifies the turn from its events (work,
+    a board the agent published itself, or an empty turn such as a child's
+    «No final output» wake-up) and keeps `boardWork:<thread>` in kv: the
+    seq of the last finished turn read, and when work not on the board was noted.
+    The tab calls `board_look` when it comes on screen, when the window comes
+    back into focus on it, and on *Update now*; a look forks one board copy
+    if the thread is behind (one at a time, at most one per 10 minutes unless
+    asked). The copy clears only work noted before it was forked, and only when
+    it published or found nothing changed. A deleted board copy's Claude
+    session file is deleted with it; events are read 100 a page, bb's limit.
 
 ## Develop
 

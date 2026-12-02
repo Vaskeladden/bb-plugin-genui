@@ -79,7 +79,6 @@ import {
   AGENT_INSTRUCTIONS,
   AGENT_INSTRUCTIONS_WEB_OFF,
   BOARD_BY_COPY_INSTRUCTIONS,
-  BOARD_COPY_REQUEST,
   BOARD_LAYOUT,
   BOARD_RESTART_INSTRUCTIONS,
   BOARD_RESTART_REQUEST,
@@ -274,7 +273,21 @@ export const rpcContract = defineRpcContract({
       clearedAt: z.number().nullable(),
       // The background copy working on this thread's board now, if any: the tab shows it as running.
       copy: z.object({ purpose: z.enum(COPY_PURPOSES), since: z.number() }).nullable(),
+      // The thread did work since its board was last brought up to date, and a copy would bring it in.
+      behind: z.boolean(),
     }),
+  },
+  // The user looks at the board (its tab came on screen, or the window came
+  // back to it; `explicit`: the Update now button). A background copy brings
+  // the board up to date when the thread did work since its last update: one
+  // copy at a time, at most one per 10 minutes unless explicit (copies.ts).
+  board_look: {
+    input: z.object({ threadId: projectThread, explicit: z.boolean() }),
+    output: z.union([
+      z.object({ status: z.enum(["started", "current", "running", "not-copied", "archived"]) }),
+      z.object({ status: z.literal("wait"), retryInMs: z.number() }),
+      z.object({ status: z.literal("failed"), message: z.string() }),
+    ]),
   },
   // Shown a thread without a board: asks its agent once for one, when the
   // thread is idle, not archived and has history (a new thread's agent makes
@@ -460,7 +473,7 @@ export default async function plugin(bb: BbPluginApi) {
     boardsBeforeClear.delete(threadId);
     const what = kind === "ultrastatus" ? "an Ultrastatus" : "an update (not checked again)";
     const keep = copies.canCopy(threadId)
-      ? "A background copy keeps it current after your turns, at most every 10 minutes; don't publish it again yourself unless the user asks."
+      ? "A background copy brings it up to date when the user opens it after your turns did work; don't publish it again yourself unless the user asks."
       : 'Keep the board current from now on: before you end a turn in which the work moved, publish it again with mode "update" and kind "update", changing only what that turn changed.';
     return {
       ok: true,
@@ -486,7 +499,9 @@ export default async function plugin(bb: BbPluginApi) {
     }),
     presentation: { label: { pending: "Updating the status board", completed: "Updated the status board" } },
     async execute({ content, title, mode, kind }, ctx) {
-      const { ok, text } = await publishBoard((await copies.sourceOf(ctx.threadId)) ?? ctx.threadId, { content, title: title ?? null, mode: mode ?? "update", kind: kind ?? "update" });
+      const source = await copies.sourceOf(ctx.threadId);
+      const { ok, text } = await publishBoard(source ?? ctx.threadId, { content, title: title ?? null, mode: mode ?? "update", kind: kind ?? "update" });
+      if (ok && source !== null) await copies.notePublished(ctx.threadId);
       return { content: [{ type: "text", text }], isError: !ok };
     },
   });
@@ -556,7 +571,7 @@ export default async function plugin(bb: BbPluginApi) {
     const copyOf = copies.knownSourceOf(threadId);
     if (copyOf !== null) return copyInstructions(copyOf);
     if (!personThreads.has(threadId)) return null;
-    // A background copy updates the board after a turn, at most every 10 minutes; a thread that can't be forked keeps its board itself.
+    // A background copy brings the board up to date when the user looks at it; a thread that can't be forked keeps its board itself.
     if (copies.canCopy(threadId)) return `${CODE_WORK_INSTRUCTIONS}\n\n${BOARD_BY_COPY_INSTRUCTIONS}`;
     const board = !boardThreads.has(threadId) ? BOARD_START_INSTRUCTIONS : boardsBeforeClear.has(threadId) ? BOARD_RESTART_INSTRUCTIONS : BOARD_UPKEEP_INSTRUCTIONS;
     return `${CODE_WORK_INSTRUCTIONS}\n\n${board}`;
@@ -612,10 +627,11 @@ export default async function plugin(bb: BbPluginApi) {
     project_environments: ({ threadId }) => environments.environments(threadId, false),
     project_environment: ({ threadId, environmentId }) => environments.environment(threadId, environmentId),
     async board_get({ threadId, id }) {
+      await copies.ready;
       const { versions, clearedAt } = await boardState(threadId);
       const shownId = id ?? versions.at(-1)?.id ?? null;
       const content = shownId === null ? null : await boards.content(threadId, shownId);
-      return { versions, shown: shownId === null || content === null ? null : { id: shownId, content }, clearedAt, copy: copies.activeFor(threadId) };
+      return { versions, shown: shownId === null || content === null ? null : { id: shownId, content }, clearedAt, copy: copies.activeFor(threadId), behind: await copies.behind(threadId) };
     },
     async board_start({ threadId, force }) {
       const { versions, clear } = await boardState(threadId);
@@ -636,7 +652,8 @@ export default async function plugin(bb: BbPluginApi) {
         // After a clear, only messages since it count: the board covers the work since the clear.
         const message = await newestChatMessage(threadId);
         if (message === null || (clear !== null && message < clear.seq)) return { status: "no-history" as const };
-        const copy = byCopy ? await copies.run(threadId, BOARD_COPY_REQUEST, "board") : null;
+        // A board copy that already runs for the thread makes it: no second one.
+        const copy = byCopy ? ((await copies.startFirstBoard(threadId)) ?? { ok: true as const }) : null;
         if (copy?.ok !== true) {
           if (!force && thread.status !== "idle") return { status: "busy" as const };
           const text = versions.length > 0 ? BOARD_RESTART_REQUEST : BOARD_START_REQUEST;
@@ -648,6 +665,7 @@ export default async function plugin(bb: BbPluginApi) {
         return { status: "failed" as const, message: cause instanceof Error ? cause.message : String(cause) };
       }
     },
+    board_look: ({ threadId, explicit }) => copies.look(threadId, explicit),
     copy_run: ({ threadId, text, purpose }) => copies.run(threadId, text, purpose),
     copy_report: ({ threadId }) => copies.reportFor(threadId),
     async board_request({ threadId, mode }) {
@@ -785,6 +803,7 @@ export default async function plugin(bb: BbPluginApi) {
               mode: input.options.new === true ? "new" : "update",
               kind: input.options.ultrastatus === true ? "ultrastatus" : "update",
             });
+            if (ok && ctx.threadId !== undefined && (await copies.sourceOf(ctx.threadId)) === threadId) await copies.notePublished(ctx.threadId);
             return ok ? { exitCode: 0, stdout: `${text}\n` } : { exitCode: 1, stderr: `${text}\n` };
           },
         }),

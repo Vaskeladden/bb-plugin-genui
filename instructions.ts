@@ -128,7 +128,7 @@ Then: ${BOARD_KEEP}`;
  * the user can ask for it while the agent works without interrupting it.
  */
 export const BOARD_BY_COPY_INSTRUCTIONS = `# This thread's status board
-This thread has a status board in the side panel (\`bb genui board\` prints it): the user's standard view of how the work is going. A background copy of you brings it up to date after your turns (at most every 10 minutes), from this conversation, so don't publish it yourself and don't spend any of your turn on it. Use show_board only when the user's message in this turn asks you for the board or to put something in the side panel.`;
+This thread has a status board in the side panel (\`bb genui board\` prints it): the user's standard view of how the work is going. A background copy of you brings it up to date from this conversation when the user opens the board after your turns did work, so don't publish it yourself and don't spend any of your turn on it. Use show_board only when the user's message in this turn asks you for the board or to put something in the side panel.`;
 
 /** The rules for one update of a board, shared by the copy's request below. */
 const BOARD_UPDATE_RULES = `- Start from the board as it is (\`bb genui board\`) and change only what moved: the «In plain words» lines, the marks of the rows it touched, what is left and the «Next» card's controls. Keep its title, rows, names and order. Add rows for new work; mark a dropped row dropped, never remove it. A board written before the board layout gets that layout now.
@@ -137,11 +137,12 @@ const BOARD_UPDATE_RULES = `- Start from the board as it is (\`bb genui board\`)
 - Publish with show_board, mode "update" and kind "update". Never kind "ultrastatus", and never call an update an Ultrastatus.`;
 
 /**
- * What a background copy is asked after a turn of the thread it copies
- * (copies.ts): bring the board up to date, or leave it when nothing moved.
+ * What a background copy is asked when the user opens the board of the thread
+ * it copies after its turns did work (copies.ts): bring the board up to date,
+ * or leave it when nothing moved.
  */
-export const BOARD_COPY_REQUEST = `[status board] The thread's last turn just ended. Bring its status board up to date.
-- Publish again only if that turn moved the work: a step finished or started, a pull request opened, changed its checks or merged, something went live, a decision was made, the plan changed, a new blocker, or the user asked for a status. If nothing on the board changed, such as a quick answer, publish nothing.
+export const BOARD_COPY_REQUEST = `[status board] The user opened this thread's status board, and the thread worked since its last version. Bring the board up to date.
+- Publish again only if the turns since the board's last version moved the work: a step finished or started, a pull request opened, changed its checks or merged, something went live, a decision was made, the plan changed, a new blocker, or the user asked for a status. If nothing on the board changed, such as a quick answer, publish nothing.
 - If the thread has no board yet: make the first one when the thread has real work (not a single quick question), from its whole history; a new thread's board is short (the goal, the parts you see, what comes first).
 - If \`bb genui board\` says the thread was cleared after its last board: make a new one from the work since the clear only, when there is real work since; don't carry the old board's rows over.
 ${BOARD_UPDATE_RULES}
