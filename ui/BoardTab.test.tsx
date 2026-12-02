@@ -24,7 +24,7 @@ const bb = vi.hoisted(() => {
     /** The thread's message field, when it is on screen. */
     composers: [] as unknown[],
     /** The background copy working on the board, as board_get reports it. */
-    copy: null as { purpose: string; since: number } | null,
+    copy: null as { purpose: string; since: number; expiresInMs: number } | null,
     /** When the thread's context was cleared after its newest board, as board_get reports it. */
     clearedAt: null as number | null,
     /** When the thread the opener asks about was created. */
@@ -441,11 +441,12 @@ describe("bringing the board up to date when the user looks at it", () => {
     expect(bb.state.starts).toEqual([{ threadId: THREAD, force: false }]);
   });
 
-  it("reads the board again when a copy that never ended stops counting as running, so its loader goes", async () => {
+  it("reads the board again when a copy that never ended stops counting as running, so its loader goes, whatever this browser's clock says", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     try {
       hasBoard();
-      bb.state.copy = { purpose: "board", since: Date.now() - 29 * 60_000 };
+      // The server's clock is an hour ahead of this browser's; it says how long the copy has left.
+      bb.state.copy = { purpose: "board", since: Date.now() + 60 * 60_000, expiresInMs: 60_000 };
       await renderTab();
       expect(container.textContent).toContain("Checking whether the board needs an update");
       bb.state.copy = null;
@@ -487,7 +488,7 @@ describe("going on with the work from the board", () => {
     await renderTab();
     await act(async () => button("Ultrastatus")?.click());
     // The copy starts: the server says so on the board-copy channel.
-    bb.state.copy = { purpose: "ultra", since: Date.now() };
+    bb.state.copy = { purpose: "ultra", since: Date.now(), expiresInMs: 30 * 60_000 };
     act(() => bb.publish({ threadId: THREAD }));
     await settle();
     expect(container.querySelector("header [role=status]")?.textContent).toContain("Ultrastatus is running in the background · started just now");
@@ -511,7 +512,7 @@ describe("going on with the work from the board", () => {
   it("says an automatic board check runs without blocking the buttons", async () => {
     bb.state.versions = [version("a", "a", "Launch", 1_000)];
     bb.state.contents = { a: report("first") };
-    bb.state.copy = { purpose: "board", since: Date.now() - 3 * 60_000 };
+    bb.state.copy = { purpose: "board", since: Date.now() - 3 * 60_000, expiresInMs: 27 * 60_000 };
     await renderTab();
     expect(container.querySelector("header [role=status]")?.textContent).toContain("Checking whether the board needs an update in the background · started 3 min ago");
     expect(button("Ultrastatus")?.disabled).toBe(false);

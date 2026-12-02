@@ -32,6 +32,14 @@ const QUIET_TOOLS = new Set(["thread_state", "pr_status", "wait_for_ci", "wait_f
 /** The tool that publishes the board, and how its result starts when it stored a version (server.ts, publishBoard). */
 const BOARD_TOOL = "show_board";
 const BOARD_STORED = "On the status board as version ";
+/** The same publish from the shell: `bb genui show-board <file>`, which prints that result. */
+const BOARD_COMMAND = /(?:^|[^\w-])genui\s+show-board(?=$|[^\w-])/;
+
+/** A shell command that published the board and did nothing else that changes things (writing the board's file aside). */
+function boardCommand(item: Item): boolean {
+  if (item.type !== "commandExecution" || typeof item.command !== "string" || typeof item.output !== "string") return false;
+  return BOARD_COMMAND.test(item.command) && item.output.includes(BOARD_STORED) && !WRITE_WORDS.test(item.command.replace(BOARD_COMMAND, " "));
+}
 /** A no-news wake-up whose replies are longer than this said something worth a board update. */
 export const EMPTY_REPLY_MAX = 600;
 /** Wake-ups that carry no news: bb's note that a child thread ended without output. */
@@ -61,6 +69,8 @@ interface Item {
   /** For a tool call: whether it ran to the end and what it answered. */
   readonly status: unknown;
   readonly result: unknown;
+  /** For a command: what it printed. */
+  readonly output: unknown;
 }
 
 interface Turn {
@@ -86,6 +96,7 @@ function itemOf(data: unknown): Item | null {
     text: typeof item.text === "string" ? item.text : "",
     status: item.status,
     result: item.result,
+    output: item.aggregatedOutput,
   };
 }
 
@@ -137,6 +148,7 @@ function turnWork(turn: Turn): TurnsWork {
   // A show_board that stored a version; one whose check failed stored nothing.
   turn.items.forEach((item, index) => {
     if (item.type === "toolCall" && item.tool === BOARD_TOOL && item.status === "completed" && typeof item.result === "string" && item.result.startsWith(BOARD_STORED)) lastBoard = index;
+    if (boardCommand(item)) lastBoard = index;
   });
   // The agent published the board and did nothing after it but report.
   if (lastBoard >= 0 && turn.items.slice(lastBoard + 1).every((item) => quiet(item) || item.type === "agentMessage")) return "board";
