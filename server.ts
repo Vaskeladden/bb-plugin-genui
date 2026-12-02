@@ -285,7 +285,7 @@ export const rpcContract = defineRpcContract({
     input: z.object({ threadId: projectThread, explicit: z.boolean() }),
     output: z.union([
       z.object({ status: z.enum(["started", "current", "running", "not-copied", "archived"]) }),
-      z.object({ status: z.literal("wait"), retryAt: z.number() }),
+      z.object({ status: z.literal("wait"), retryInMs: z.number() }),
       z.object({ status: z.literal("failed"), message: z.string() }),
     ]),
   },
@@ -501,7 +501,7 @@ export default async function plugin(bb: BbPluginApi) {
     async execute({ content, title, mode, kind }, ctx) {
       const source = await copies.sourceOf(ctx.threadId);
       const { ok, text } = await publishBoard(source ?? ctx.threadId, { content, title: title ?? null, mode: mode ?? "update", kind: kind ?? "update" });
-      if (ok && source !== null) copies.notePublished(ctx.threadId);
+      if (ok && source !== null) await copies.notePublished(ctx.threadId);
       return { content: [{ type: "text", text }], isError: !ok };
     },
   });
@@ -803,7 +803,7 @@ export default async function plugin(bb: BbPluginApi) {
               mode: input.options.new === true ? "new" : "update",
               kind: input.options.ultrastatus === true ? "ultrastatus" : "update",
             });
-            if (ok && ctx.threadId !== undefined && (await copies.sourceOf(ctx.threadId)) === threadId) copies.notePublished(ctx.threadId);
+            if (ok && ctx.threadId !== undefined && (await copies.sourceOf(ctx.threadId)) === threadId) await copies.notePublished(ctx.threadId);
             return ok ? { exitCode: 0, stdout: `${text}\n` } : { exitCode: 1, stderr: `${text}\n` };
           },
         }),

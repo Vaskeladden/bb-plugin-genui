@@ -52,6 +52,8 @@ import { ProgressBars } from "./ProgressBars";
 export const BOARD_TAB = { id: "board", context: { kind: "thread" }, availability: "fixed" } as const satisfies ExperimentalTabReference;
 export const BOARD_TITLE = "Status board";
 
+/** The shortest wait before a look that came too soon is tried again. */
+const MIN_RETRY_MS = 5_000;
 /** How often the header's age is refreshed. */
 const AGE_TICK_MS = 30_000;
 const TIME = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -175,10 +177,14 @@ export function BoardTab({ threadId }: ExperimentalThreadTabProps): ReactElement
     (explicit: boolean) => {
       rpc.call("board_look", { threadId, explicit }).then(
         (result) => {
-          setLooked(result.status === "wait" ? { status: "wait", retryAt: result.retryAt } : result.status === "failed" ? { status: "failed", message: result.message } : { status: "idle" });
-          if (result.status === "started" || result.status === "running") setCopyTick((count) => count + 1);
+          setLooked(result.status === "wait" ? { status: "wait", retryAt: Date.now() + Math.max(MIN_RETRY_MS, result.retryInMs) } : result.status === "failed" ? { status: "failed", message: result.message } : { status: "idle" });
+          // Read the board again on every look: a publish this client missed while away shows now.
+          setCopyTick((count) => count + 1);
         },
-        (cause: unknown) => setLooked({ status: "failed", message: messageOf(cause) }),
+        (cause: unknown) => {
+          setLooked({ status: "failed", message: messageOf(cause) });
+          setCopyTick((count) => count + 1);
+        },
       );
     },
     [rpc, threadId],

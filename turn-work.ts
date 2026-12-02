@@ -20,7 +20,7 @@ export interface TurnEvent {
 }
 
 /** The event types `turnsWork` reads; ask bb for these only. */
-export const TURN_EVENTS = ["client/turn/requested", "turn/input/accepted", "turn/started", "item/completed"] as const;
+export const TURN_EVENTS = ["client/turn/requested", "turn/input/accepted", "turn/started", "item/completed", "turn/completed"] as const;
 
 /** What turns did for the board: `work` puts it out of date, `board` brought it up to date, `empty` changes nothing. */
 export type TurnsWork = "work" | "board" | "empty";
@@ -29,8 +29,9 @@ export type TurnsWork = "work" | "board" | "empty";
 const QUIET_ITEMS = new Set(["reasoning", "contextCompaction", "fileRead"]);
 /** Tools that only report or wait: the thread's state, a pull request's checks, a snooze. */
 const QUIET_TOOLS = new Set(["thread_state", "pr_status", "wait_for_ci", "wait_for_run", "snooze_thread", "unsnooze_thread", "agent_traces"]);
-/** The tool that publishes the board. */
+/** The tool that publishes the board, and how its result starts when it stored a version (server.ts, publishBoard). */
 const BOARD_TOOL = "show_board";
+const BOARD_STORED = "On the status board as version ";
 /** A no-news wake-up whose replies are longer than this said something worth a board update. */
 export const EMPTY_REPLY_MAX = 600;
 /** Wake-ups that carry no news: bb's note that a child thread ended without output. */
@@ -57,6 +58,9 @@ interface Item {
   readonly tool: string | null;
   readonly command: unknown;
   readonly text: string;
+  /** For a tool call: whether it ran to the end and what it answered. */
+  readonly status: unknown;
+  readonly result: unknown;
 }
 
 interface Turn {
@@ -80,6 +84,8 @@ function itemOf(data: unknown): Item | null {
     tool: typeof item.tool === "string" ? item.tool : null,
     command: item.command,
     text: typeof item.text === "string" ? item.text : "",
+    status: item.status,
+    result: item.result,
   };
 }
 
@@ -128,8 +134,9 @@ const noNews = (input: string | null): boolean => input !== null && NO_NEWS_INPU
 /** What one turn did for the board. */
 function turnWork(turn: Turn): TurnsWork {
   let lastBoard = -1;
+  // A show_board that stored a version; one whose check failed stored nothing.
   turn.items.forEach((item, index) => {
-    if (item.type === "toolCall" && item.tool === BOARD_TOOL) lastBoard = index;
+    if (item.type === "toolCall" && item.tool === BOARD_TOOL && item.status === "completed" && typeof item.result === "string" && item.result.startsWith(BOARD_STORED)) lastBoard = index;
   });
   // The agent published the board and did nothing after it but report.
   if (lastBoard >= 0 && turn.items.slice(lastBoard + 1).every((item) => quiet(item) || item.type === "agentMessage")) return "board";

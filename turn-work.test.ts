@@ -17,7 +17,7 @@ function turns(...list: { initiator?: string; inputs?: string[]; items: Record<s
   return events;
 }
 const read = (command: string) => ({ type: "commandExecution", command });
-const tool = (name: string) => ({ type: "toolCall", tool: name });
+const tool = (name: string) => ({ type: "toolCall", tool: name, status: "completed", result: name === "show_board" ? "On the status board as version 3 of «Launch», an update" : "ok" });
 const say = (text: string) => ({ type: "agentMessage", text });
 
 describe("what a thread's turns did for its board", () => {
@@ -49,6 +49,9 @@ describe("what a thread's turns did for its board", () => {
   it("calls a turn that published the board and then only reported a board turn; work after it is work", () => {
     expect(turnsWork(turns({ initiator: "user", inputs: ["status?"], items: [read("git push"), tool("show_board"), tool("thread_state"), say("On the board.")] }))).toBe("board");
     expect(turnsWork(turns({ initiator: "user", inputs: ["go"], items: [tool("show_board"), { type: "fileChange" }, say("Done.")] }))).toBe("work");
+    // A show_board whose check failed stored nothing: the turn is work, not a board.
+    const failed = { type: "toolCall", tool: "show_board", status: "completed", result: "Nothing was stored: 1 block failed the check." };
+    expect(turnsWork(turns({ initiator: "user", inputs: ["status?"], items: [failed, say("The board failed.")] }))).toBe("work");
   });
 
   it("lets the newest turn that did something decide, and reads only the turns after a seq", () => {

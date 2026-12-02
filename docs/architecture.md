@@ -615,11 +615,11 @@ pilot stored.
     person reads, `turn-work.ts` classifies the turn from its events (work,
     a board the agent published itself, or an empty turn such as a child's
     «No final output» wake-up) and keeps `boardWork:<thread>` in kv: the
-    newest event seq read, and the seq of the newest work not on the board.
+    seq of the last finished turn read, and when work not on the board was noted.
     The tab calls `board_look` when it comes on screen, when the window comes
     back into focus on it, and on *Update now*; a look forks one board copy
     if the thread is behind (one at a time, at most one per 10 minutes unless
-    asked). The copy clears only the work up to the seq it saw, and only when
+    asked). The copy clears only work noted before it was forked, and only when
     it published or found nothing changed. A deleted board copy's Claude
     session file is deleted with it; events are read 100 a page, bb's limit.
 

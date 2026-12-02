@@ -37,7 +37,7 @@ const bb = vi.hoisted(() => {
     focusedThread: null as string | null,
     /** What the tab asked board_look for, and what the server answers. */
     looks: [] as unknown[],
-    lookResult: { status: "current" } as { status: string; retryAt?: number; message?: string },
+    lookResult: { status: "current" } as { status: string; retryInMs?: number; message?: string },
     /** Whether the thread worked since its board's last update, as board_get reports it. */
     behind: false,
   };
@@ -408,8 +408,7 @@ describe("bringing the board up to date when the user looks at it", () => {
     try {
       hasBoard();
       bb.state.behind = true;
-      const retryAt = Date.now() + 5 * 60_000;
-      bb.state.lookResult = { status: "wait", retryAt };
+      bb.state.lookResult = { status: "wait", retryInMs: 5 * 60_000 };
       vi.spyOn(document, "hasFocus").mockReturnValue(true);
       await renderTab();
       expect(container.querySelector("header")?.textContent).toContain("It updates at");
@@ -418,6 +417,15 @@ describe("bringing the board up to date when the user looks at it", () => {
       act(() => void window.dispatchEvent(new Event("blur")));
       await act(async () => void vi.advanceTimersByTime(10 * 60_000));
       expect(looks()).toBe(2);
+      // A server that keeps saying «too soon» (a client clock ahead of it) is asked at most every 5 seconds.
+      bb.state.lookResult = { status: "wait", retryInMs: 0 };
+      act(() => void window.dispatchEvent(new Event("focus")));
+      await settle();
+      const before = looks();
+      await act(async () => void vi.advanceTimersByTime(4_000));
+      expect(looks()).toBe(before);
+      await act(async () => void vi.advanceTimersByTime(1_500));
+      expect(looks()).toBe(before + 1);
     } finally {
       vi.restoreAllMocks();
       vi.useRealTimers();

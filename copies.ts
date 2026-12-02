@@ -9,12 +9,12 @@
 // Each copy re-reads the whole conversation, so the board is brought up to
 // date only when the user looks at it. After a turn of a thread a person
 // reads, the plugin only notes, from the turn's events (turn-work.ts), whether
-// the work moved: `boardWork:<thread>` in kv holds the newest event seq read
-// and, while the board is out of date, the seq of the newest work. When the
+// the work moved: `boardWork:<thread>` in kv holds the seq of the last turn
+// read and, while the board is out of date, when its newest work was noted. When the
 // user looks at the board (BoardTab: the tab comes on screen, or the window
 // comes back to it), `look` forks one copy if the thread is behind, at most
 // one per BOARD_GAP_MS; a copy that published or found nothing changed clears
-// only the work up to the seq it saw, so a turn that ended meanwhile stays.
+// only work noted before it was forked, so a turn that ended meanwhile stays.
 // A thread whose agent can't be forked (bb refuses the fork) keeps doing its
 // board itself: `canCopy` says so, and the instructions follow it.
 // Claude Code writes a fork as a new session, a full copy of the conversation
@@ -50,22 +50,28 @@ export const BOARD_GAP_MS = 10 * 60_000;
 /** How long a refused fork keeps a thread on doing its board itself before it is tried again. */
 export const NO_COPY_MS = 24 * 60 * 60_000;
 
-/** A copy: the thread it copies, what for, when it started, and its source's newest event seq when it was forked (null: unknown). */
+/**
+ * A copy: the thread it copies, what for, when it was asked for (just before the fork, so it sees every
+ * turn noted before then), and whether it published to the source's board.
+ */
 const recordSchema = z.object({
   sourceId: z.string().regex(THREAD_ID),
   purpose: z.enum(COPY_PURPOSES),
   at: z.number(),
-  coversSeq: z.number().nullable().default(null),
+  published: z.boolean().default(false),
 });
-/** A thread's board work: the newest event seq read after its turns, and the newest seq of work its board doesn't show yet (null: up to date). */
-const workSchema = z.object({ checkedSeq: z.number().nullable(), behindSeq: z.number().nullable() });
+/**
+ * A thread's board work: the seq of the last finished turn read, and when work its board doesn't show
+ * yet was last noted (null: up to date).
+ */
+const workSchema = z.object({ checkedSeq: z.number().nullable(), behindAt: z.number().nullable() });
 type BoardWork = z.infer<typeof workSchema>;
 /** Why a copy was started, in its log line. */
 export type CopyReason = "opened-board" | "first-board" | "button";
 /** What a look at the board did. */
 export type LookResult =
   | { status: "started" | "current" | "running" | "not-copied" | "archived" }
-  | { status: "wait"; retryAt: number }
+  | { status: "wait"; retryInMs: number }
   | { status: "failed"; message: string };
 /** The longest copy report kept for "Your next move"; a report is far shorter. */
 export const COPY_REPORT_MAX = 40_000;
@@ -88,6 +94,8 @@ export const EVENT_PAGE = 100;
 const MAX_EVENT_PAGES = 50;
 /** How far back a thread's turns since its last look are read; more than this counts as work. */
 const TURN_PAGES = 3;
+/** A board copy's reply when it left the board as it was (BOARD_COPY_REQUEST asks for «Nothing changed»). */
+const NOTHING_CHANGED = /^[\s«"'*_]*nothing changed\b/i;
 
 /**
  * What to delete of a board copy's Claude Code session: each `<folder>/<session id>.jsonl` found in
@@ -141,8 +149,8 @@ export function createCopies(
   const running = new Map<string, CopyRecord>();
   /** Sources a board copy is being forked for now: set before the first await, so two looks fork once. */
   const starting = new Set<string>();
-  /** Board copies that published (show_board from the copy): their end clears the work they saw. */
-  const published = new Set<string>();
+  /** Copies whose quick end (no reply within 5 seconds of the fork) is checked again. */
+  const rechecks = new Set<ReturnType<typeof setTimeout>>();
   /** source id → when its last board copy started. */
   const lastBoard = new Map<string, number>();
   /** source id → when bb last refused to fork it. */
@@ -176,23 +184,13 @@ export function createCopies(
 
   async function workOf(sourceId: string): Promise<BoardWork> {
     const parsed = workSchema.safeParse(await bb.storage.kv.get(workKey(sourceId)));
-    return parsed.success ? parsed.data : { checkedSeq: null, behindSeq: null };
+    return parsed.success ? parsed.data : { checkedSeq: null, behindAt: null };
   }
 
   async function setWork(sourceId: string, before: BoardWork, after: BoardWork): Promise<void> {
-    if (before.checkedSeq === after.checkedSeq && before.behindSeq === after.behindSeq) return;
+    if (before.checkedSeq === after.checkedSeq && before.behindAt === after.behindAt) return;
     await bb.storage.kv.set(workKey(sourceId), after);
-    if ((before.behindSeq === null) !== (after.behindSeq === null)) signal(sourceId);
-  }
-
-  /** The thread's newest event seq; null when it has none or they can't be read. */
-  async function newestSeq(threadId: string): Promise<number | null> {
-    try {
-      return (await bb.sdk.threads.events.list({ threadId, order: "desc", limit: "1" })).at(0)?.seq ?? null;
-    } catch (cause) {
-      bb.log.warn(`copy: could not read ${threadId}'s newest event: ${error(cause)}`);
-      return null;
-    }
+    if ((before.behindAt === null) !== (after.behindAt === null)) signal(sourceId);
   }
 
   /**
@@ -204,7 +202,8 @@ export function createCopies(
     return serial(sourceId, async () => {
       const before = await workOf(sourceId);
       let work: TurnsWork;
-      let newest = before.checkedSeq;
+      // Read up to the last finished turn: one that started meanwhile is read when it has finished.
+      let checkedSeq = before.checkedSeq;
       try {
         const events: TurnEvent[] = [];
         let beforeSeq: number | undefined;
@@ -224,7 +223,8 @@ export function createCopies(
           else if (before.checkedSeq === null && found.some((event) => event.type === "turn/started")) complete = true;
           beforeSeq = oldest;
         }
-        newest = Math.max(newest ?? -1, ...events.map((event) => event.seq));
+        const finished = events.filter((event) => event.type === "turn/completed").map((event) => event.seq);
+        if (finished.length > 0) checkedSeq = Math.max(checkedSeq ?? -1, ...finished);
         const newestTurn = Math.max(...events.filter((event) => event.type === "turn/started").map((event) => event.seq));
         const after = before.checkedSeq ?? newestTurn - 1;
         // More turns since the last look than the pages hold: they did work.
@@ -233,8 +233,9 @@ export function createCopies(
         bb.log.warn(`copy: could not read ${sourceId}'s last turns, its board counts as out of date: ${error(cause)}`);
         work = "work";
       }
-      const behindSeq = work === "work" ? (newest ?? 0) : work === "board" ? null : before.behindSeq;
-      await setWork(sourceId, before, { checkedSeq: newest, behindSeq });
+      // Noted now, after the turn ended: a copy forked before now may not have seen it.
+      const behindAt = work === "work" ? Date.now() : work === "board" ? null : before.behindAt;
+      await setWork(sourceId, before, { checkedSeq, behindAt });
     });
   }
 
@@ -300,8 +301,8 @@ export function createCopies(
   /** Forks a copy of `sourceId` that runs `text`; `reason` is logged, so copies can be counted by why they ran. */
   async function run(sourceId: string, text: string, purpose: CopyPurpose, reason: CopyReason): Promise<CopyResult> {
     if (!THREAD_ID.test(sourceId)) return { ok: false, message: `not a thread id: ${sourceId}` };
-    // What the copy sees: the work up to here. A turn that ends later stays out of date.
-    const coversSeq = await newestSeq(sourceId);
+    // What the copy sees: every turn noted before now. Work noted later stays out of date.
+    const at = Date.now();
     let copyId: string;
     try {
       const copy = await bb.sdk.threads.fork({
@@ -314,13 +315,12 @@ export function createCopies(
       });
       copyId = copy.id;
     } catch (cause) {
-      const at = Date.now();
-      refused.set(sourceId, at);
-      await bb.storage.kv.set(refusedKey(sourceId), { at }).catch(() => {});
+      refused.set(sourceId, Date.now());
+      await bb.storage.kv.set(refusedKey(sourceId), { at: Date.now() }).catch(() => {});
       bb.log.warn(`copy: could not fork ${sourceId} for ${purpose}: ${error(cause)}`);
       return { ok: false, message: error(cause) };
     }
-    const record: CopyRecord = { sourceId, purpose, at: Date.now(), coversSeq };
+    const record: CopyRecord = { sourceId, purpose, at, published: false };
     known.set(copyId, record);
     running.set(copyId, record);
     if (purpose === "board") lastBoard.set(sourceId, record.at);
@@ -346,12 +346,19 @@ export function createCopies(
     return newest;
   }
 
+  /** Whether a copy that writes the board (a board update or an Ultrastatus) runs or is being forked for the thread; a Status doesn't. */
+  function boardBusy(sourceId: string): boolean {
+    if (starting.has(sourceId)) return true;
+    activeCopy(sourceId);
+    return [...running.values()].some((record) => record.sourceId === sourceId && record.purpose !== "status");
+  }
+
   /**
-   * One board copy for the thread, unless one already runs or is being forked for it: the guard is
-   * taken before the first await, so looks from several clients at once fork one copy.
+   * One board copy for the thread, unless one that writes the board already runs or is being forked
+   * for it: the guard is taken before the first await, so looks from several clients fork one copy.
    */
   async function startBoard(sourceId: string, reason: CopyReason): Promise<CopyResult | null> {
-    if (starting.has(sourceId) || activeCopy(sourceId) !== null) return null;
+    if (boardBusy(sourceId)) return null;
     starting.add(sourceId);
     try {
       return await run(sourceId, BOARD_COPY_REQUEST, "board", reason);
@@ -368,10 +375,13 @@ export function createCopies(
     await ready;
     if (!THREAD_ID.test(sourceId)) return { status: "failed", message: `not a thread id: ${sourceId}` };
     if (!canCopy(sourceId)) return { status: "not-copied" };
-    if (!explicit && (await workOf(sourceId)).behindSeq === null) return { status: "current" };
-    if (starting.has(sourceId) || activeCopy(sourceId) !== null) return { status: "running" };
-    const retryAt = (lastBoard.get(sourceId) ?? 0) + BOARD_GAP_MS;
-    if (!explicit && retryAt > Date.now()) return { status: "wait", retryAt };
+    // After the notes of turns that ended before the look.
+    const work = await serial(sourceId, () => workOf(sourceId));
+    if (!explicit && work.behindAt === null) return { status: "current" };
+    if (boardBusy(sourceId)) return { status: "running" };
+    // How long until the gap is over, not when: the browser's clock may differ from this one.
+    const retryInMs = (lastBoard.get(sourceId) ?? 0) + BOARD_GAP_MS - Date.now();
+    if (!explicit && retryInMs > 0) return { status: "wait", retryInMs };
     try {
       const thread = await bb.sdk.threads.get({ threadId: sourceId });
       if (thread.archivedAt !== null) return { status: "archived" };
@@ -384,19 +394,17 @@ export function createCopies(
   }
 
   /**
-   * A copy is done: it no longer runs, its board work is cleared when it published or said nothing
-   * changed (only up to the work it saw), and it is put away: a board copy deleted with its Claude
+   * A copy is done: it no longer runs, its board work is cleared when it published or, a board copy,
+   * replied that nothing changed (only work noted before it was forked), and it is put away: a board copy deleted with its Claude
    * session, or one hidden thread would pile up per look; a Status or Ultrastatus copy archived, so the
    * thread's agent can read its report when the user answers it.
    */
   async function finish(copyId: string, providerId: string, record: CopyRecord, reply: string | null): Promise<void> {
     if (running.delete(copyId)) signal(record.sourceId);
-    const done = published.delete(copyId) || /nothing changed/i.test(reply ?? "");
-    if (done && record.coversSeq !== null && record.coversSeq !== undefined) {
-      const covers = record.coversSeq;
+    if (record.published || (record.purpose === "board" && NOTHING_CHANGED.test((reply ?? "").trim()))) {
       await serial(record.sourceId, async () => {
         const before = await workOf(record.sourceId);
-        if (before.behindSeq !== null && before.behindSeq <= covers) await setWork(record.sourceId, before, { ...before, behindSeq: null });
+        if (before.behindAt !== null && before.behindAt < record.at) await setWork(record.sourceId, before, { ...before, behindAt: null });
       });
     }
     // A board copy's session id, read before the copy is deleted, so its session file goes with it.
@@ -414,12 +422,21 @@ export function createCopies(
   }
 
   bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
+    // Queued before any await, so a look right after the turn waits for it. A copy is hidden and
+    // no person thread, so it is never noted.
+    const noted =
+      thread.archivedAt !== null || thread.visibility === "hidden" || !isPersonThread(thread.id) || !canCopy(thread.id)
+        ? null
+        : noteTurns(thread.id).catch((cause: unknown) => bb.log.warn(`copy: could not note ${thread.id}'s turn for its board: ${error(cause)}`));
     try {
       const record = await recordOf(thread.id);
       if (record !== null) {
         // A copy created with its request never idles before that request has run; an empty
-        // reply (only tool calls) still ends it.
-        if (lastAssistantText === null && Date.now() - record.at < 5_000) return;
+        // reply (only tool calls) still ends it. A quick idle without a reply is checked again.
+        if (lastAssistantText === null && Date.now() - record.at < 5_000) {
+          recheck(thread.id, thread.providerId);
+          return;
+        }
         // A Status or Ultrastatus report asks in the source's "Your next move" until its own agent replies.
         const report = (lastAssistantText ?? "").trim();
         if (record.purpose !== "board" && report !== "") {
@@ -434,21 +451,42 @@ export function createCopies(
         await bb.storage.kv.delete(reportKey(thread.id));
         signal(thread.id);
       }
-      if (thread.archivedAt !== null || thread.visibility === "hidden" || !isPersonThread(thread.id) || !canCopy(thread.id)) return;
-      await noteTurns(thread.id);
+      await noted;
     } catch (cause) {
       bb.log.warn(`copy: could not note ${thread.id}'s turn for its board: ${error(cause)}`);
     }
   });
 
-  // A copy whose turn failed is done too: its loader ends, and the work it was to bring in stays.
-  bb.events.on("thread.failed", async ({ thread }) => {
-    try {
-      const record = await recordOf(thread.id);
-      if (record !== null) await finish(thread.id, thread.providerId, record, null);
-    } catch (cause) {
-      bb.log.warn(`copy: could not put failed copy ${thread.id} away: ${error(cause)}`);
-    }
+  // A copy whose turn failed stops counting as running, so its loader ends and the next look can
+  // start another; the work it was to bring in stays. Its record stays too: bb may retry the turn
+  // (provider-retry), and the retried turn still publishes to the thread it copies and is put away when it ends.
+  bb.events.on("thread.failed", ({ thread }) => {
+    if (running.delete(thread.id)) signal(known.get(thread.id)?.sourceId ?? thread.id);
+  });
+
+  /** Ends a copy that went idle without a reply soon after its fork, once it is still idle 5 seconds on and has finished a turn (not one still waiting to run). */
+  function recheck(copyId: string, providerId: string): void {
+    const timer = setTimeout(() => {
+      rechecks.delete(timer);
+      void (async () => {
+        try {
+          const record = await recordOf(copyId);
+          if (record === null) return;
+          const thread = await bb.sdk.threads.get({ threadId: copyId });
+          if (thread.status !== "idle") return;
+          const finished = await bb.sdk.threads.events.list({ threadId: copyId, types: ["turn/completed"], order: "desc", limit: "1" });
+          if (finished.length > 0) await finish(copyId, providerId, record, null);
+        } catch (cause) {
+          bb.log.warn(`copy: could not check ${copyId} again: ${error(cause)}`);
+        }
+      })();
+    }, 5_000);
+    rechecks.add(timer);
+  }
+
+  bb.onDispose(() => {
+    for (const timer of rechecks) clearTimeout(timer);
+    rechecks.clear();
   });
 
   /** Whether a background copy keeps this thread's board, as far as known now: false for a while after bb refused to fork it. */
@@ -478,7 +516,7 @@ export function createCopies(
         if (THREAD_ID.test(sourceId)) {
           await serial(sourceId, async () => {
             const before = await workOf(sourceId);
-            if (before.behindSeq === null) await setWork(sourceId, before, { ...before, behindSeq: before.checkedSeq ?? 0 });
+            if (before.behindAt === null) await setWork(sourceId, before, { ...before, behindAt: Date.now() });
           });
         }
         await bb.storage.kv.delete(key);
@@ -503,11 +541,16 @@ export function createCopies(
     },
     /** Whether the thread did work since its board was last brought up to date, and a copy would bring it in. */
     async behind(sourceId: string): Promise<boolean> {
-      return canCopy(sourceId) && (await workOf(sourceId)).behindSeq !== null;
+      return canCopy(sourceId) && (await workOf(sourceId)).behindAt !== null;
     },
-    /** A copy published to its source's board: when it ends, the work it saw is on the board. */
-    notePublished(copyId: string) {
-      published.add(copyId);
+    /** A copy published to its source's board: when it ends, the work it saw is on the board. Kept in kv, so a reload keeps it. */
+    async notePublished(copyId: string): Promise<void> {
+      const record = await recordOf(copyId);
+      if (record === null || record.published) return;
+      const marked = { ...record, published: true };
+      known.set(copyId, marked);
+      if (running.has(copyId)) running.set(copyId, marked);
+      await bb.storage.kv.set(copyKey(copyId), marked);
     },
     /** The newest Status or Ultrastatus report a copy wrote for this thread since its own agent last replied; null when none. */
     async reportFor(sourceId: string): Promise<CopyReport | null> {
@@ -524,7 +567,7 @@ export function createCopies(
     },
     /** Learned from a copy's session before its record is stored (the fork's turn can start first). */
     remember(copyId: string, sourceId: string, purpose: CopyPurpose) {
-      if (THREAD_ID.test(sourceId) && !known.has(copyId)) known.set(copyId, { sourceId, purpose, at: Date.now(), coversSeq: null });
+      if (THREAD_ID.test(sourceId) && !known.has(copyId)) known.set(copyId, { sourceId, purpose, at: Date.now(), published: false });
     },
   };
 }
