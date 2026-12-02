@@ -44,7 +44,10 @@ function boardCommand(item: Item): boolean {
   const match = BOARD_COMMAND.exec(item.command);
   if (match === null || !item.output.includes(BOARD_STORED) || /--thread\b/.test(item.command)) return false;
   // Nothing runs after the publish (output redirects aside), and nothing before it changes anything.
-  const after = item.command.slice(match.index + match[0].length).replace(/\d?>&\d|\d?>\s*\/dev\/null/g, "");
+  const after = item.command
+    .slice(match.index + match[0].length)
+    .replace(/'[^']*'|"(?:[^"\\$`]|\\.)*"/g, "''")
+    .replace(/\d?>&\d|\d?>\s*\/dev\/null/g, "");
   return !/[;&|\n`]|\$\(/.test(after) && !WRITE_WORDS.test(item.command.slice(0, match.index));
 }
 /** A no-news wake-up whose replies are longer than this said something worth a board update. */

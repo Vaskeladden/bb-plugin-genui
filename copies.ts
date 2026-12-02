@@ -470,6 +470,22 @@ export function createCopies(
     return null;
   }
 
+  /**
+   * Ends a copy whose idle came without its reply (soon after its fork, or while the plugin was away),
+   * from its events: its last reply, as of when its turn finished. A Status or Ultrastatus report the
+   * thread's own agent answered since (a turn of its finished later) no longer asks. False when the
+   * copy has not finished a turn.
+   */
+  async function endedByEvents(copyId: string, providerId: string, record: CopyRecord): Promise<boolean> {
+    const [finished] = await bb.sdk.threads.events.list({ threadId: copyId, types: ["turn/completed"], order: "desc", limit: "1" });
+    if (finished === undefined) return false;
+    const [answered] =
+      record.purpose === "board" ? [] : await bb.sdk.threads.events.list({ threadId: record.sourceId, types: ["turn/completed"], order: "desc", limit: "1" });
+    const reply = answered !== undefined && answered.createdAt > finished.createdAt ? null : await lastReply(copyId);
+    await ended(copyId, providerId, record, reply, finished.createdAt);
+    return true;
+  }
+
   bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
     // Queued before any await, so a look right after the turn waits for it. A copy is hidden and
     // no person thread, so it is never noted.
@@ -517,9 +533,8 @@ export function createCopies(
           if (record === null) return;
           const thread = await bb.sdk.threads.get({ threadId: copyId });
           if (thread.status !== "idle") return;
-          const finished = await bb.sdk.threads.events.list({ threadId: copyId, types: ["turn/completed"], order: "desc", limit: "1" });
           // Its reply as its events hold it: the idle came before the reply was known.
-          if (finished.length > 0) await ended(copyId, providerId, record, await lastReply(copyId));
+          await endedByEvents(copyId, providerId, record);
         } catch (cause) {
           bb.log.warn(`copy: could not check ${copyId} again: ${error(cause)}`);
         }
@@ -561,13 +576,8 @@ export function createCopies(
         try {
           const thread = await bb.sdk.threads.get({ threadId: copyId });
           if (thread.status === "idle") {
-            const [finished] = await bb.sdk.threads.events.list({ threadId: copyId, types: ["turn/completed"], order: "desc", limit: "1" });
-            if (finished !== undefined) {
-              // A report the thread's own agent answered since (it replied after the copy ended) no longer asks.
-              const [answered] = await bb.sdk.threads.events.list({ threadId: record.sourceId, types: ["turn/completed"], order: "desc", limit: "1" });
-              const reply = record.purpose !== "board" && answered !== undefined && answered.createdAt > finished.createdAt ? null : await lastReply(copyId);
-              await ended(copyId, thread.providerId, record, reply, finished.createdAt);
-            } else if (stale) await finish(copyId, thread.providerId, record, null);
+            if (await endedByEvents(copyId, thread.providerId, record)) continue;
+            if (stale) await finish(copyId, thread.providerId, record, null);
             // Its request has yet to run: it counts as running, so a look doesn't fork a second one.
             else running.set(copyId, record);
           } else if (thread.status === "error") {

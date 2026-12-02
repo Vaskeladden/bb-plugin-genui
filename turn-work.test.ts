@@ -67,6 +67,10 @@ describe("what a thread's turns did for its board", () => {
     expect(turnsWork(turns({ initiator: "user", inputs: ["go"], items: [shell("bb genui show-board b.md && echo enabled > feature.conf", stored)] }))).toBe("work");
     expect(turnsWork(turns({ initiator: "user", inputs: ["go"], items: [shell("bb genui show-board b.md; git push", stored)] }))).toBe("work");
     expect(turnsWork(turns({ initiator: "user", inputs: ["status?"], items: [shell("bb genui show-board b.md 2>&1", stored)] }))).toBe("board");
+    // An operator in quotes is a title's, not the shell's; one in a "$(…)" still runs.
+    expect(turnsWork(turns({ initiator: "user", inputs: ["status?"], items: [shell(`bb genui show-board b.md --title 'R&D' --new`, stored)] }))).toBe("board");
+    expect(turnsWork(turns({ initiator: "user", inputs: ["status?"], items: [shell(`bb genui show-board b.md --title "R&D; Q4"`, stored)] }))).toBe("board");
+    expect(turnsWork(turns({ initiator: "user", inputs: ["go"], items: [shell(`bb genui show-board b.md --title "$(git push)"`, stored)] }))).toBe("work");
     // Another thread's board: this one's is no more current for it.
     expect(turnsWork(turns({ initiator: "user", inputs: ["go"], items: [shell("bb genui show-board b.md --thread thr_other", stored)] }))).toBe("work");
   });

@@ -451,6 +451,26 @@ describe("the status board", () => {
     expect(await host.harness.callRpc("board_get", { threadId: ctx.threadId, id: null })).toMatchObject({ copy: { purpose: "board" } });
   });
 
+  it("drops the report of a Status that went idle before its reply was known, when the thread answered meanwhile", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const { host } = await start();
+    host.harness.sdk.stub("threads.fork", async () => ({ id: "thr_status01" }));
+    host.harness.sdk.stub("threads.archive", async () => ({ ok: true }));
+    host.harness.sdk.stub("threads.get", async ({ threadId }: { threadId: string }) => makeThreadResponse({ id: threadId, status: "idle" }));
+    const at = Date.now();
+    host.harness.sdk.stub("threads.events.list", async ({ threadId, types }: { threadId: string; types?: string[] }) => {
+      if (threadId === ctx.threadId) return [{ seq: 70, type: "turn/completed", data: {}, createdAt: at + 3_000 }];
+      return types?.includes("turn/completed") === true
+        ? [{ seq: 9, type: "turn/completed", data: {}, createdAt: at + 1_000 }]
+        : [{ seq: 8, type: "item/completed", data: { item: { type: "agentMessage", text: "**Goal:** ship" } } }];
+    });
+    await host.harness.callRpc("copy_run", { threadId: ctx.threadId, text: "Status", purpose: "status" });
+    await host.harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: "thr_status01" }), lastAssistantText: null });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(host.harness.sdk.callsTo("threads.archive")).toHaveLength(1);
+    expect(await host.bb.storage.kv.get(`copyReport:${ctx.threadId}`)).toBeUndefined();
+  });
+
   it("reads the reply of a copy that went idle before its reply was known, so «Nothing changed» still clears", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const { host } = await start();
