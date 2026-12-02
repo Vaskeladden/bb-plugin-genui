@@ -36,7 +36,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
-import { BOARD_CHANNEL, BOARD_COPY_CHANNEL, COPY_STALE_MS } from "../board-channel";
+import { BOARD_CHANNEL, BOARD_COPY_CHANNEL } from "../board-channel";
 import { boardOrigin, boardSegments, boardSignal, kindOf, lastUltrastatus, versionNumber, type BoardMode, type BoardVersion } from "../core/board";
 import { relativeTime } from "../core/project";
 import type { rpcContract } from "../server";
@@ -72,6 +72,8 @@ interface Board {
 interface Copy {
   readonly purpose: "board" | "status" | "ultra";
   readonly since: number;
+  /** How long until the server stops counting it as running; not a time, as this browser's clock may differ from the server's. */
+  readonly expiresInMs: number;
 }
 
 type Load = { readonly status: "loading" } | { readonly status: "failed"; readonly message: string } | { readonly status: "ready" };
@@ -258,10 +260,10 @@ export function BoardTab({ threadId }: ExperimentalThreadTabProps): ReactElement
   const version = shown === null ? undefined : board?.versions.find((candidate) => candidate.id === shown.id);
   const newest = board?.versions.at(-1);
   const copy = board?.copy ?? null;
-  // A copy that never ends stops counting as running after COPY_STALE_MS: read the board again then, so its loader goes.
+  // A copy that never ends stops counting as running after a while (expiresInMs): read the board again then, so its loader goes.
   useEffect(() => {
     if (copy === null) return;
-    const timer = window.setTimeout(() => setCopyTick((count) => count + 1), Math.max(0, copy.since + COPY_STALE_MS - Date.now()) + 1_000);
+    const timer = window.setTimeout(() => setCopyTick((count) => count + 1), Math.max(0, copy.expiresInMs) + 1_000);
     return () => window.clearTimeout(timer);
   }, [copy]);
   /** A Status or Ultrastatus already runs: asking again would only start a second one. */

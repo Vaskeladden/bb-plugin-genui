@@ -272,7 +272,7 @@ export const rpcContract = defineRpcContract({
       shown: z.object({ id: z.string(), content: z.string() }).nullable(),
       clearedAt: z.number().nullable(),
       // The background copy working on this thread's board now, if any: the tab shows it as running.
-      copy: z.object({ purpose: z.enum(COPY_PURPOSES), since: z.number() }).nullable(),
+      copy: z.object({ purpose: z.enum(COPY_PURPOSES), since: z.number(), expiresInMs: z.number() }).nullable(),
       // The thread did work since its board was last brought up to date, and a copy would bring it in.
       behind: z.boolean(),
     }),
@@ -439,10 +439,20 @@ export default async function plugin(bb: BbPluginApi) {
       return null;
     }
   }
+  const publishing = new Map<string, Promise<unknown>>();
+  /** Runs `task` after every earlier publish of this thread's board. */
+  function publishingInOrder<T>(threadId: string, task: () => Promise<T>): Promise<T> {
+    const next = (publishing.get(threadId) ?? Promise.resolve()).then(task, task);
+    const tail = next.catch(() => undefined);
+    publishing.set(threadId, tail);
+    void tail.then(() => publishing.get(threadId) === tail && publishing.delete(threadId));
+    return next;
+  }
   /** Checks every block of a board and stores it as a version; a failed check stores nothing. For the show_board tool and `bb genui show-board`. */
   async function publishBoard(
     threadId: string,
     { content, title, mode, kind }: { content: string; title: string | null; mode: BoardMode; kind: BoardKind },
+    copyId: string | null = null,
   ): Promise<{ ok: boolean; text: string }> {
     const segments = boardSegments(content);
     if (segments.length === 0) return { ok: false, text: "The board is empty: nothing was stored." };
@@ -466,9 +476,21 @@ export default async function plugin(bb: BbPluginApi) {
         text: `Nothing was stored: ${failures.length} block${failures.length === 1 ? "" : "s"} failed the check. Fix and publish again.\n\n${failures.join("\n\n")}`,
       };
     }
-    // An update after the thread's latest clear starts a new board: the old one is from before it.
-    const [chat, clear] = await Promise.all([newestChatMessage(threadId), latestClear(threadId)]);
-    const { added, versions } = await boards.publish(threadId, { content, title, mode, kind, chat, clearedAt: clear?.at ?? null });
+    // One publish of a thread's board at a time, so what a copy checks below is still so when it stores.
+    const stored = await publishingInOrder(threadId, async () => {
+      // An update after the thread's latest clear starts a new board: the old one is from before it.
+      const [chat, clear] = await Promise.all([newestChatMessage(threadId), latestClear(threadId)]);
+      // A board copy forked before the board's newest version, or before the thread was cleared, would put older news over it.
+      if (copyId !== null && !(await copies.mayPublish(copyId, (await boards.versions(threadId)).at(-1) ?? null, clear?.at ?? null))) return null;
+      const published = await boards.publish(threadId, { content, title, mode, kind, chat, clearedAt: clear?.at ?? null });
+      // The version the copy stored, noted before the next publish is checked.
+      if (copyId !== null) await copies.notePublished(copyId, published.added.id);
+      return published;
+    });
+    if (stored === null) {
+      return { ok: false, text: "A newer board was published, or the thread was cleared, after this copy started; nothing was stored. End your turn without publishing." };
+    }
+    const { added, versions } = stored;
     boardThreads.add(threadId);
     boardsBeforeClear.delete(threadId);
     const what = kind === "ultrastatus" ? "an Ultrastatus" : "an update (not checked again)";
@@ -500,8 +522,11 @@ export default async function plugin(bb: BbPluginApi) {
     presentation: { label: { pending: "Updating the status board", completed: "Updated the status board" } },
     async execute({ content, title, mode, kind }, ctx) {
       const source = await copies.sourceOf(ctx.threadId);
-      const { ok, text } = await publishBoard(source ?? ctx.threadId, { content, title: title ?? null, mode: mode ?? "update", kind: kind ?? "update" });
-      if (ok && source !== null) await copies.notePublished(ctx.threadId);
+      const { ok, text } = await publishBoard(
+        source ?? ctx.threadId,
+        { content, title: title ?? null, mode: mode ?? "update", kind: kind ?? "update" },
+        source === null ? null : ctx.threadId,
+      );
       return { content: [{ type: "text", text }], isError: !ok };
     },
   });
@@ -797,13 +822,17 @@ export default async function plugin(bb: BbPluginApi) {
               throw new PluginCliError(`the board is ${content.length} characters; the limit is ${MAX_BOARD_CHARS}`, { code: "too_long" });
             }
             const title = input.options.title?.trim().slice(0, MAX_BOARD_TITLE_CHARS);
-            const { ok, text } = await publishBoard(threadId, {
-              content,
-              title: title === undefined || title === "" ? null : title,
-              mode: input.options.new === true ? "new" : "update",
-              kind: input.options.ultrastatus === true ? "ultrastatus" : "update",
-            });
-            if (ok && ctx.threadId !== undefined && (await copies.sourceOf(ctx.threadId)) === threadId) await copies.notePublished(ctx.threadId);
+            const fromCopy = ctx.threadId !== undefined && (await copies.sourceOf(ctx.threadId)) === threadId;
+            const { ok, text } = await publishBoard(
+              threadId,
+              {
+                content,
+                title: title === undefined || title === "" ? null : title,
+                mode: input.options.new === true ? "new" : "update",
+                kind: input.options.ultrastatus === true ? "ultrastatus" : "update",
+              },
+              fromCopy ? (ctx.threadId ?? null) : null,
+            );
             return ok ? { exitCode: 0, stdout: `${text}\n` } : { exitCode: 1, stderr: `${text}\n` };
           },
         }),

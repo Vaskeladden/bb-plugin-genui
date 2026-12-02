@@ -54,6 +54,27 @@ describe("what a thread's turns did for its board", () => {
     expect(turnsWork(turns({ initiator: "user", inputs: ["status?"], items: [failed, say("The board failed.")] }))).toBe("work");
   });
 
+  it("calls a board published with bb genui show-board a board turn, unless it failed or the command did more", () => {
+    const shell = (command: string, aggregatedOutput: string) => ({ type: "commandExecution", command, aggregatedOutput });
+    const stored = "On the status board as version 4 of «Launch», an update (not checked again).";
+    const write = { type: "fileChange" };
+    expect(turnsWork(turns({ initiator: "user", inputs: ["status?"], items: [write, shell("bb genui show-board board.md", stored), say("Done.")] }))).toBe("board");
+    expect(turnsWork(turns({ initiator: "user", inputs: ["status?"], items: [shell('"$BB_CLI" genui show-board /tmp/b.md --title Launch', stored)] }))).toBe("board");
+    expect(turnsWork(turns({ initiator: "user", inputs: ["go"], items: [shell("git push && bb genui show-board b.md", stored)] }))).toBe("work");
+    expect(turnsWork(turns({ initiator: "user", inputs: ["go"], items: [shell("bb genui show-board b.md", "Nothing was stored: 1 block failed the check.")] }))).toBe("work");
+    expect(turnsWork(turns({ initiator: "user", inputs: ["go"], items: [shell("bb genui board", stored)] }))).toBe("work");
+    // Something run after the publish is not a board's.
+    expect(turnsWork(turns({ initiator: "user", inputs: ["go"], items: [shell("bb genui show-board b.md && echo enabled > feature.conf", stored)] }))).toBe("work");
+    expect(turnsWork(turns({ initiator: "user", inputs: ["go"], items: [shell("bb genui show-board b.md; git push", stored)] }))).toBe("work");
+    expect(turnsWork(turns({ initiator: "user", inputs: ["status?"], items: [shell("bb genui show-board b.md 2>&1", stored)] }))).toBe("board");
+    // An operator in quotes is a title's, not the shell's; one in a "$(…)" still runs.
+    expect(turnsWork(turns({ initiator: "user", inputs: ["status?"], items: [shell(`bb genui show-board b.md --title 'R&D' --new`, stored)] }))).toBe("board");
+    expect(turnsWork(turns({ initiator: "user", inputs: ["status?"], items: [shell(`bb genui show-board b.md --title "R&D; Q4"`, stored)] }))).toBe("board");
+    expect(turnsWork(turns({ initiator: "user", inputs: ["go"], items: [shell(`bb genui show-board b.md --title "$(git push)"`, stored)] }))).toBe("work");
+    // Another thread's board: this one's is no more current for it.
+    expect(turnsWork(turns({ initiator: "user", inputs: ["go"], items: [shell("bb genui show-board b.md --thread thr_other", stored)] }))).toBe("work");
+  });
+
   it("lets the newest turn that did something decide, and reads only the turns after a seq", () => {
     const work = { initiator: "user", inputs: ["go"], items: [{ type: "fileChange" }] };
     const board = { initiator: "user", inputs: ["status"], items: [tool("show_board")] };
