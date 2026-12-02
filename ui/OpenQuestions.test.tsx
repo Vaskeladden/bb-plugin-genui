@@ -193,7 +193,7 @@ describe("OpenQuestionsBanner", () => {
 
   it("slides open when a turn ends with a question, and holds still when the thread opens with one", async () => {
     scope.animations = true;
-    const animate = vi.fn(() => ({ cancel() {} }));
+    const animate = vi.fn((_keyframes?: unknown) => ({ cancel() {} }));
     Object.defineProperty(Element.prototype, "animate", { configurable: true, value: animate });
     const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ height: 120, top: 0, bottom: 120 } as DOMRect);
     const opened = () => animate.mock.calls.filter(([keyframes]) => (keyframes as unknown as Keyframe[])[0]?.height === "0px").length;

@@ -115,7 +115,7 @@ describe("SlotFence completion", () => {
 
 describe("the Animations setting", () => {
   // jsdom has no Web Animations or ResizeObserver; an entrance that plays is recorded here.
-  const animate = vi.fn(() => ({ cancel() {} }));
+  const animate = vi.fn((_keyframes?: unknown) => ({ cancel() {} }));
   beforeEach(() => {
     animate.mockClear();
     Object.defineProperty(Element.prototype, "animate", { configurable: true, value: animate });

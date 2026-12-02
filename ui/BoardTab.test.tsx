@@ -110,6 +110,8 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
   };
 });
 vi.mock("./useSuperseded", () => ({ useSuperseded: () => null, useReplyIndex: () => null }));
+/** The thread card another plugin provides (ThreadCard.test.tsx covers it). */
+vi.mock("./ThreadCard", () => ({ ThreadCard: ({ threadId }: { threadId: string }) => <aside data-thread-card="">card of {threadId}</aside> }));
 
 const THREAD = "thr_board";
 /** The open the opener asks bb's side panel for. */
@@ -204,6 +206,24 @@ afterEach(() => {
 });
 
 describe("the Status board tab", () => {
+  it("shows the thread card above the board, and over an empty tab, while the tab is shown", async () => {
+    await renderTab();
+    const scroller = container.querySelector(".overflow-y-auto");
+    expect(scroller?.firstElementChild?.textContent).toBe(`card of ${THREAD}`);
+    expect(scroller?.textContent).toContain("No status board yet");
+
+    bb.state.versions = [version("b1", "Status", "First", Date.now())];
+    bb.state.contents = { b1: report("first") };
+    act(() => root.unmount());
+    root = createRoot(container);
+    await renderTab();
+    expect(container.querySelector(".overflow-y-auto")?.firstElementChild?.hasAttribute("data-thread-card")).toBe(true);
+    expect(container.querySelector(".overflow-y-auto")?.textContent).toContain("Bottom line: first.");
+
+    act(() => bb.setTabVisible(false));
+    expect(container.querySelector("[data-thread-card]")).toBeNull();
+  });
+
   it("asks the agent for a first board, once, when the thread has none", async () => {
     await renderTab();
     expect(container.textContent).toContain("No status board yet");
