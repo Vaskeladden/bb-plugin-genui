@@ -42,6 +42,7 @@ import { relativeTime } from "../core/project";
 import type { rpcContract } from "../server";
 import { Fence, useThreadActions } from "./Fence";
 import { flushAnswers, sheetFor } from "./answerSheet";
+import { ThreadCard } from "./ThreadCard";
 import { useMotionScope } from "./components/motion";
 import { ProgressBars } from "./ProgressBars";
 
@@ -370,7 +371,10 @@ export function BoardTab({ threadId }: ExperimentalThreadTabProps): ReactElement
           {board.clearedAt !== null && <StartNote started={started} />}
         </header>
       )}
-      <div className={cn("min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3")}>{body}</div>
+      <div className={cn("min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3")}>
+        {visible && <ThreadCard threadId={threadId} />}
+        {body}
+      </div>
       <BoardAnswers threadId={threadId} />
     </div>
   );
