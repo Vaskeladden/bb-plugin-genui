@@ -63,6 +63,10 @@ describe("what a thread's turns did for its board", () => {
     expect(turnsWork(turns({ initiator: "user", inputs: ["go"], items: [shell("git push && bb genui show-board b.md", stored)] }))).toBe("work");
     expect(turnsWork(turns({ initiator: "user", inputs: ["go"], items: [shell("bb genui show-board b.md", "Nothing was stored: 1 block failed the check.")] }))).toBe("work");
     expect(turnsWork(turns({ initiator: "user", inputs: ["go"], items: [shell("bb genui board", stored)] }))).toBe("work");
+    // Something run after the publish is not a board's.
+    expect(turnsWork(turns({ initiator: "user", inputs: ["go"], items: [shell("bb genui show-board b.md && echo enabled > feature.conf", stored)] }))).toBe("work");
+    expect(turnsWork(turns({ initiator: "user", inputs: ["go"], items: [shell("bb genui show-board b.md; git push", stored)] }))).toBe("work");
+    expect(turnsWork(turns({ initiator: "user", inputs: ["status?"], items: [shell("bb genui show-board b.md 2>&1", stored)] }))).toBe("board");
     // Another thread's board: this one's is no more current for it.
     expect(turnsWork(turns({ initiator: "user", inputs: ["go"], items: [shell("bb genui show-board b.md --thread thr_other", stored)] }))).toBe("work");
   });

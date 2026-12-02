@@ -451,6 +451,30 @@ describe("the status board", () => {
     expect(await host.harness.callRpc("board_get", { threadId: ctx.threadId, id: null })).toMatchObject({ copy: { purpose: "board" } });
   });
 
+  it("reads the reply of a copy that went idle before its reply was known, so «Nothing changed» still clears", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const { host } = await start();
+    host.harness.registrations.agentConfigurationProvider!(session(ctx.threadId));
+    const turns = threadEvents(host);
+    turns.work();
+    await host.harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: ctx.threadId }), lastAssistantText: "Done." });
+    vi.setSystemTime(Date.now() + 1_000);
+    host.harness.sdk.stub("threads.fork", async () => ({ id: "thr_copy01" }));
+    host.harness.sdk.stub("threads.delete", async () => ({ ok: true }));
+    host.harness.sdk.stub("threads.get", async ({ threadId }: { threadId: string }) => makeThreadResponse({ id: threadId, status: "idle" }));
+    expect(await host.harness.callRpc("board_look", { threadId: ctx.threadId, explicit: false })).toEqual({ status: "started" });
+    host.harness.sdk.stub("threads.events.list", async ({ threadId, types }: { threadId: string; types?: string[] }) => {
+      if (threadId !== "thr_copy01") return [];
+      return types?.includes("turn/completed") === true
+        ? [{ seq: 9, type: "turn/completed", data: {} }]
+        : [{ seq: 8, type: "item/completed", data: { item: { type: "agentMessage", text: "Nothing changed." } } }];
+    });
+    await host.harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: "thr_copy01" }), lastAssistantText: null });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(host.harness.sdk.callsTo("threads.delete")).toHaveLength(1);
+    expect(await host.harness.callRpc("board_get", { threadId: ctx.threadId, id: null })).toMatchObject({ behind: false, copy: null });
+  });
+
   it("reads a thread's first finished turn even when a newer one is still running", async () => {
     const { host } = await start();
     host.harness.registrations.agentConfigurationProvider!(session(ctx.threadId));
@@ -530,9 +554,8 @@ describe("the status board", () => {
     expect(JSON.stringify(await host.harness.callAgentTool("show_board", { content: report("copy 2") }, { threadId: "thr_copy02" }))).toContain("On the status board as version");
     vi.advanceTimersByTime(1_000);
     expect(JSON.stringify(await host.harness.callAgentTool("show_board", { content: report("copy 2 again") }, { threadId: "thr_copy02" }))).toContain("On the status board as version");
-    vi.advanceTimersByTime(1_000);
+    // The thread's own board in the same millisecond as the copy's last one is still newer.
     await host.harness.callAgentTool("show_board", { content: report("the thread's own") }, { threadId: ctx.threadId });
-    vi.advanceTimersByTime(1_000);
     expect(JSON.stringify(await host.harness.callAgentTool("show_board", { content: report("copy 2 late") }, { threadId: "thr_copy02" }))).toContain("nothing was stored");
     expect((await get(null)).versions).toHaveLength(4);
   });
@@ -614,13 +637,18 @@ describe("the status board", () => {
     await host.bb.storage.kv.set("copy:thr_copy07", { sourceId: "thr_dead", purpose: "board", at: Date.now() });
     // A Status that ended long ago: its report still reaches the thread, and it is put away.
     await host.bb.storage.kv.set("copy:thr_copy06", { sourceId: "thr_asked", purpose: "status", at: Date.now() - 2 * 60 * 60_000 });
-    const status = { thr_copy09: "active", thr_copy08: "idle", thr_copy07: "error", thr_copy06: "idle" } as Record<string, string>;
+    // A Status whose thread replied after it ended: its report no longer asks.
+    await host.bb.storage.kv.set("copy:thr_copy05", { sourceId: "thr_answered", purpose: "status", at: Date.now() - 2 * 60 * 60_000 });
+    // A copy whose request has yet to run: it counts as running.
+    await host.bb.storage.kv.set("copy:thr_copy04", { sourceId: "thr_waiting", purpose: "board", at: Date.now() });
+    const status = { thr_copy09: "active", thr_copy08: "idle", thr_copy07: "error", thr_copy06: "idle", thr_copy05: "idle", thr_copy04: "idle" } as Record<string, string>;
     host.harness.sdk.stub("threads.get", async ({ threadId }: { threadId: string }) =>
       makeThreadResponse({ id: threadId, ...(status[threadId] === undefined ? {} : { status: status[threadId] as "idle" }) }),
     );
     host.harness.sdk.stub("threads.events.list", async ({ threadId, types }: { threadId: string; types?: string[] }) => {
-      if (threadId !== "thr_copy08" && threadId !== "thr_copy06") return [];
-      if (types?.includes("turn/completed")) return [{ seq: 9, type: "turn/completed", data: {} }];
+      if (threadId === "thr_answered") return [{ seq: 50, type: "turn/completed", data: {}, createdAt: Date.now() - 60 * 60_000 }];
+      if (threadId !== "thr_copy08" && threadId !== "thr_copy06" && threadId !== "thr_copy05") return [];
+      if (types?.includes("turn/completed")) return [{ seq: 9, type: "turn/completed", data: {}, createdAt: Date.now() - 90 * 60_000 }];
       return [{ seq: 8, type: "item/completed", data: { item: { type: "agentMessage", text: "**Goal:** ship" } } }];
     });
     host.harness.sdk.stub("threads.delete", async () => ({ ok: true }));
@@ -635,9 +663,11 @@ describe("the status board", () => {
     expect(await host.harness.callRpc("board_get", { threadId: "thr_done", id: null })).toMatchObject({ copy: null });
     expect(await host.harness.callRpc("board_get", { threadId: "thr_dead", id: null })).toMatchObject({ copy: null });
     expect(host.harness.sdk.callsTo("threads.delete")).toEqual([[expect.objectContaining({ threadId: "thr_copy08" })]]);
-    expect(host.harness.sdk.callsTo("threads.archive")).toEqual([[{ threadId: "thr_copy06" }]]);
+    expect(host.harness.sdk.callsTo("threads.archive").map(([args]) => (args as { threadId: string }).threadId).sort()).toEqual(["thr_copy05", "thr_copy06"]);
     expect(await host.bb.storage.kv.get("copyReport:thr_asked")).toMatchObject({ copyId: "thr_copy06", text: "**Goal:** ship" });
-    expect(await host.bb.storage.kv.list("copy:")).toEqual(["copy:thr_copy07", "copy:thr_copy09"]);
+    expect(await host.bb.storage.kv.get("copyReport:thr_answered")).toBeUndefined();
+    expect(await host.harness.callRpc("board_get", { threadId: "thr_waiting", id: null })).toMatchObject({ copy: { purpose: "board" } });
+    expect((await host.bb.storage.kv.list("copy:")).sort()).toEqual(["copy:thr_copy04", "copy:thr_copy07", "copy:thr_copy09"]);
     await host.bb.storage.kv.set("boardWork:thr_busy", { checkedSeq: 3, behindAt: Date.now() });
     expect(await host.harness.callRpc("board_look", { threadId: "thr_busy", explicit: false })).toEqual({ status: "running" });
     expect(await host.harness.callRpc("board_look", { threadId: "thr_kept", explicit: false })).toEqual({ status: "started" });

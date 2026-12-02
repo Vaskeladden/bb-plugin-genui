@@ -41,12 +41,11 @@ const BOARD_COMMAND = /(?:^|[^\w-])genui\s+show-board(?=$|[^\w-])/;
  */
 function boardCommand(item: Item): boolean {
   if (item.type !== "commandExecution" || typeof item.command !== "string" || typeof item.output !== "string") return false;
-  return (
-    BOARD_COMMAND.test(item.command) &&
-    item.output.includes(BOARD_STORED) &&
-    !/--thread\b/.test(item.command) &&
-    !WRITE_WORDS.test(item.command.replace(BOARD_COMMAND, " "))
-  );
+  const match = BOARD_COMMAND.exec(item.command);
+  if (match === null || !item.output.includes(BOARD_STORED) || /--thread\b/.test(item.command)) return false;
+  // Nothing runs after the publish (output redirects aside), and nothing before it changes anything.
+  const after = item.command.slice(match.index + match[0].length).replace(/\d?>&\d|\d?>\s*\/dev\/null/g, "");
+  return !/[;&|\n`]|\$\(/.test(after) && !WRITE_WORDS.test(item.command.slice(0, match.index));
 }
 /** A no-news wake-up whose replies are longer than this said something worth a board update. */
 export const EMPTY_REPLY_MAX = 600;

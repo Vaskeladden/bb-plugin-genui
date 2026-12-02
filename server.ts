@@ -481,11 +481,11 @@ export default async function plugin(bb: BbPluginApi) {
       // An update after the thread's latest clear starts a new board: the old one is from before it.
       const [chat, clear] = await Promise.all([newestChatMessage(threadId), latestClear(threadId)]);
       // A board copy forked before the board's newest version, or before the thread was cleared, would put older news over it.
-      if (copyId !== null) {
-        const newest = Math.max((await boards.versions(threadId)).at(-1)?.at ?? -1, clear?.at ?? -1);
-        if (!(await copies.mayPublish(copyId, newest < 0 ? null : newest))) return null;
-      }
-      return boards.publish(threadId, { content, title, mode, kind, chat, clearedAt: clear?.at ?? null });
+      if (copyId !== null && !(await copies.mayPublish(copyId, (await boards.versions(threadId)).at(-1) ?? null, clear?.at ?? null))) return null;
+      const published = await boards.publish(threadId, { content, title, mode, kind, chat, clearedAt: clear?.at ?? null });
+      // The version the copy stored, noted before the next publish is checked.
+      if (copyId !== null) await copies.notePublished(copyId, published.added.id);
+      return published;
     });
     if (stored === null) {
       return { ok: false, text: "A newer board was published, or the thread was cleared, after this copy started; nothing was stored. End your turn without publishing." };
@@ -527,7 +527,6 @@ export default async function plugin(bb: BbPluginApi) {
         { content, title: title ?? null, mode: mode ?? "update", kind: kind ?? "update" },
         source === null ? null : ctx.threadId,
       );
-      if (ok && source !== null) await copies.notePublished(ctx.threadId);
       return { content: [{ type: "text", text }], isError: !ok };
     },
   });
@@ -834,7 +833,6 @@ export default async function plugin(bb: BbPluginApi) {
               },
               fromCopy ? (ctx.threadId ?? null) : null,
             );
-            if (ok && fromCopy && ctx.threadId !== undefined) await copies.notePublished(ctx.threadId);
             return ok ? { exitCode: 0, stdout: `${text}\n` } : { exitCode: 1, stderr: `${text}\n` };
           },
         }),
