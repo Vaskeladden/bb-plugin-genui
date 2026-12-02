@@ -35,6 +35,7 @@ import type { rpcContract } from "../server";
 import { Fence, useThreadActions } from "./Fence";
 import { flushAnswers, sheetFor } from "./answerSheet";
 import { useMotionScope } from "./components/motion";
+import { ProgressBars } from "./ProgressBars";
 
 /**
  * The tab as registered and as opened: a fixed tab of every thread's side
@@ -429,6 +430,8 @@ function BoardBody({ threadId, id, content, origin }: { threadId: string; id: st
       {segments.map((segment, position) =>
         segment.kind === "markdown" ? (
           <Markdown key={position} content={segment.text} className="min-w-0 text-sm" />
+        ) : segment.kind === "progress" ? (
+          <ProgressBars key={position} code={segment.code} />
         ) : (
           <div key={position} data-genui-fence="" data-genui-renderer="board">
             <Fence

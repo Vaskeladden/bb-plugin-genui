@@ -4,6 +4,7 @@
 // Pure rules only: what a version is, how a new one joins the history, and how
 // a board's text is split into prose and blocks. No SDK, no React.
 import { findFences } from "./fences";
+import { PROGRESS_LANGUAGE } from "./progress";
 
 /** "update" adds a version to the board the thread shows; "new" starts another board. */
 export type BoardMode = "update" | "new";
@@ -127,7 +128,9 @@ export function versionNumber(versions: readonly BoardVersion[], id: string): nu
 export type BoardSegment =
   | { readonly kind: "markdown"; readonly text: string }
   /** `index` counts the block among the board's blocks of its language, as BB counts a reply's. */
-  | { readonly kind: "block"; readonly language: "ui" | "app"; readonly code: string; readonly index: number };
+  | { readonly kind: "block"; readonly language: "ui" | "app"; readonly code: string; readonly index: number }
+  /** A status report's ```progress block, drawn as bars (ui/ProgressBars.tsx). */
+  | { readonly kind: "progress"; readonly code: string };
 
 /**
  * Keeps every line break of a board's prose: markdown joins lines that follow
@@ -160,7 +163,7 @@ export function keepLineBreaks(text: string): string {
     .join("\n");
 }
 
-/** A board's text as the prose and the ```ui / ```app blocks it holds, in order. Other fences stay in the prose. */
+/** A board's text as the prose and the ```ui / ```app / ```progress blocks it holds, in order. Other fences stay in the prose. */
 export function boardSegments(content: string): BoardSegment[] {
   const lines = content.split("\n");
   const segments: BoardSegment[] = [];
@@ -171,9 +174,13 @@ export function boardSegments(content: string): BoardSegment[] {
     if (text !== "") segments.push({ kind: "markdown", text: keepLineBreaks(text) });
   };
   for (const fence of findFences(lines)) {
-    if (fence.language !== "ui" && fence.language !== "app") continue;
+    if (fence.language !== "ui" && fence.language !== "app" && fence.language !== PROGRESS_LANGUAGE) continue;
     prose(fence.open);
-    segments.push({ kind: "block", language: fence.language, code: fence.body, index: counts[fence.language]++ });
+    segments.push(
+      fence.language === PROGRESS_LANGUAGE
+        ? { kind: "progress", code: fence.body }
+        : { kind: "block", language: fence.language, code: fence.body, index: counts[fence.language]++ },
+    );
     from = fence.close + 1;
   }
   prose(lines.length);

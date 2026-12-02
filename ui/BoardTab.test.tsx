@@ -29,6 +29,8 @@ const bb = vi.hoisted(() => {
     clearedAt: null as number | null,
     /** When the thread the opener asks about was created. */
     createdAt: Date.now(),
+    /** bb's thread list, for which child threads are working. */
+    threads: [] as { id: string; status: string }[],
   };
   return {
     state,
@@ -76,6 +78,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
     },
     Markdown: ({ content }: { content: string }) => <p data-markdown="">{content}</p>,
     experimental_Icon: () => <span aria-hidden="true" />,
+    experimental_useSidebarThreads: () => ({ threads: bb.state.threads }),
   };
 });
 vi.mock("./useSuperseded", () => ({ useSuperseded: () => null, useReplyIndex: () => null }));
@@ -155,6 +158,7 @@ beforeEach(() => {
   bb.state.starts = [];
   bb.state.startResult = { status: "asked" };
   bb.state.composers = [];
+  bb.state.threads = [];
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -219,6 +223,23 @@ describe("the Status board tab", () => {
     expect(container.querySelector("[data-genui-fence]")?.textContent).toContain("on track block");
     // One version: nothing to pick.
     expect(container.querySelector("select")).toBeNull();
+  });
+
+  it("draws a ```progress block as bars, rainbow on the line of a child thread that works now", async () => {
+    bb.state.versions = [version("a", "a", "Launch", Date.now())];
+    bb.state.contents = {
+      a: ["Where we are:", "```progress", "[██████████] Plan   done", "[████░░░░░░] Build   40% {thr_child}", "[░░░░░░░░░░] ✋ Pick a name   needs you", "```"].join("\n"),
+    };
+    bb.state.threads = [{ id: "thr_child", status: "active" }];
+    await renderTab();
+    const rows = [...container.querySelectorAll<HTMLElement>("[data-testid=genui-progress] .genui-progress-row")];
+    expect(rows.map((row) => row.dataset.tone)).toEqual(["done", "doing", "you"]);
+    expect(rows[1]?.hasAttribute("data-working")).toBe(true);
+    expect(rows[1]?.textContent).toBe("Buildworking");
+    expect(rows[2]?.textContent).toBe("✋ Pick a nameneeds you");
+    expect(container.textContent).not.toContain("thr_child");
+    // The bars replace the code block: the prose keeps only its own words.
+    expect(container.querySelector("[data-markdown]")?.textContent).toBe("Where we are:");
   });
 
   it("labels an Ultrastatus, and says an update was not checked again and when the last Ultrastatus was", async () => {
