@@ -201,15 +201,15 @@ export function RenderNode({ node, captioned = true }: { node: UiNode; captioned
 export function RenderNodes({ nodes, isolate = false }: { nodes: readonly UiNode[]; isolate?: boolean }): ReactNode {
   // A named value used twice under one parent yields the same key twice.
   const seen = new Set<string>();
-  // One cause (a find that matched nothing) fails every sibling that reads it with the same words: say it once.
-  const errors = new Set<string>();
+  // One null (a find that matched nothing) fails every sibling that reads it with the same words: say it once.
+  const shared = new Set<string>();
   const out: ReactNode[] = [];
   let run: GroupedButton[] | null = null;
   nodes.forEach((node, index) => {
-    if (node.type === "Error") {
+    if (node.type === "Error" && node.props.shared === true) {
       const message = text(node.props.message);
-      if (errors.has(message)) return;
-      errors.add(message);
+      if (shared.has(message)) return;
+      shared.add(message);
     }
     const key = seen.has(node.key) ? `${node.key}@${index}` : node.key;
     seen.add(node.key);

@@ -8,23 +8,28 @@ import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
 import { installTestPluginRuntime } from "@get-bb/plugin-sdk/testing/app";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { SlotFence } from "./SlotFence";
+import { UiDirective } from "./UiDirective";
 
-const { rpc, files } = vi.hoisted(() => {
+const { rpc, files, stored } = vi.hoisted(() => {
   // The thread's files as they are now, by path.
   const files = new Map<string, unknown>();
+  // Stored UIs (the <ui id> directive) by id, and their source being read.
+  const stored = new Map<string, string>();
   const rpc = {
-    call: vi.fn(async (method: string, params: { path?: string }) => {
+    call: vi.fn(async (method: string, params: { path?: string; id?: string }) => {
+      if (method === "get_ui") return { source: stored.get(params.id ?? "") ?? "" };
       if (method !== "load_data") return { ok: false, error: "not here" };
       const path = params.path ?? "";
       return files.has(path) ? { ok: true, value: structuredClone(files.get(path)) } : { ok: false, error: `${path} not found` };
     }),
   };
-  return { rpc, files };
+  return { rpc, files, stored };
 });
 
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
   ...(await importOriginal<typeof PluginSdkApp>()),
   useComposers: () => [],
+  useComposer: () => ({ scope: { kind: "thread", threadId: "thread" }, isRunning: false }),
   useSdk: () => ({ subscribe: () => () => {}, threads: { conversationOutline: () => new Promise(() => {}) } }),
   useBbNavigate: () => ({}),
   useRpc: () => rpc,
@@ -67,7 +72,41 @@ function renderReplies(replies: Readonly<Record<number, string>>): void {
   );
 }
 
-const reply = (n: number) => container.querySelector(`[data-reply="${n}"]`)!.textContent ?? "";
+/** One row BB keeps mounted while it shows reply `n`'s block in it. */
+function renderRow(n: number, code: string): void {
+  act(() =>
+    root.render(
+      <div data-reply="row">
+        <SlotFence
+          language="ui"
+          status="closed"
+          code={code}
+          index={0}
+          message={{ id: `thread:assistant:${n}`, threadId: "thread", turnId: "turn", projectId: "project" }}
+          Original={() => null}
+        />
+      </div>,
+    ),
+  );
+}
+
+/** Reply `n` showing the stored UI `id` through its directive. */
+function renderDirective(n: number, id: string): void {
+  act(() =>
+    root.render(
+      <div data-reply={n}>
+        <UiDirective
+          attributes={{ id }}
+          source={`::ui{id="${id}"}`}
+          message={{ id: `thread:assistant:${n}`, threadId: "thread", turnId: "turn", projectId: "project" }}
+          openWorkspaceFile={() => false}
+        />
+      </div>,
+    ),
+  );
+}
+
+const reply = (n: number | "row") => container.querySelector(`[data-reply="${n}"]`)!.textContent ?? "";
 const loads = () => rpc.call.mock.calls.filter(([method]) => method === "load_data").length;
 const settle = () => act(async () => {});
 
@@ -131,5 +170,29 @@ describe("a file rewritten between two replies", () => {
     await settle();
     expect(reply(1).split("`r` is null: find() matched nothing").length - 1).toBe(1);
     expect(reply(1)).not.toContain("arrow functions");
+  });
+
+  it("is read afresh when a row BB keeps mounted shows another reply's block", async () => {
+    files.set(PATH, FIRST);
+    renderRow(1, LIST);
+    await settle();
+    expect(reply("row")).toMatch(/^Rolig(?!,)/);
+    files.set(PATH, SECOND);
+    renderRow(2, LIST);
+    await settle();
+    expect(reply("row")).toMatch(/^Rolig, Eventyret/);
+  });
+
+  it("keeps a stored UI's own copy when it is shown again, after its source is read", async () => {
+    stored.set("abcdefghij", LIST);
+    files.set(PATH, FIRST);
+    renderDirective(1, "abcdefghij");
+    await settle();
+    expect(reply(1)).toMatch(/^Rolig(?!,)/);
+    files.set(PATH, SECOND);
+    act(() => root.render(null));
+    renderDirective(1, "abcdefghij");
+    await settle();
+    expect(reply(1)).toMatch(/^Rolig(?!,)/);
   });
 });

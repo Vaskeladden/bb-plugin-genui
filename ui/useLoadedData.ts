@@ -60,7 +60,7 @@ function useLoaders(scope: FileScope): Loaders {
  * reads afresh.
  */
 const LOADED = new Map<string, LoadedData>();
-const MAX_LOADED = 200;
+const MAX_LOADED = 500;
 
 function remember(key: string, loaded: LoadedData): void {
   if (!loaded.ok) return;
@@ -84,42 +84,62 @@ export function useLoadedData(scope: FileScope, program: Program | null, block: 
   const scopeKey = blockKey(scope, block);
   // Streaming recompiles the program often; refetch only when the requests change.
   const requestsKey = useMemo(() => (program === null ? "[]" : JSON.stringify(collectLoads(program))), [program]);
-  const [data, setData] = useState<ReadonlyMap<string, LoadedData>>(() => {
+  const requests = useMemo(() => JSON.parse(requestsKey) as DataRequest[], [requestsKey]);
+  // What this block read or failed to read, for the block it was read for:
+  // a hook kept for another block (BB reusing the row) starts over.
+  const [read, setRead] = useState<{ readonly block: string; readonly data: ReadonlyMap<string, LoadedData> }>(() => ({
+    block: scopeKey,
+    data: NO_FILES,
+  }));
+  const own = read.block === scopeKey ? read.data : NO_FILES;
+  // Plus the copies this block read before it was mounted again, also for
+  // requests that appear after mount (a stored directive's source arriving),
+  // so its first frame with them shows them.
+  const data = useMemo(() => {
     const found = new Map<string, LoadedData>();
-    for (const request of JSON.parse(requestsKey) as DataRequest[]) {
-      const hit = LOADED.get(`${scopeKey}|${dataKey(request)}`);
-      if (hit !== undefined) found.set(dataKey(request), hit);
+    for (const request of requests) {
+      const key = dataKey(request);
+      const hit = own.get(key) ?? LOADED.get(`${scopeKey}|${key}`);
+      if (hit !== undefined) found.set(key, hit);
     }
     return found;
-  });
+  }, [requests, own, scopeKey]);
 
   useEffect(() => {
-    const requests = JSON.parse(requestsKey) as DataRequest[];
-    const missing = requests.filter((request) => !data.has(dataKey(request)));
-    if (missing.length === 0) return;
+    const add = (key: string, loaded: LoadedData) =>
+      setRead((previous) => ({ block: scopeKey, data: new Map(previous.block === scopeKey ? previous.data : NO_FILES).set(key, loaded) }));
     let live = true;
-    for (const request of missing) {
+    for (const request of requests) {
       const key = dataKey(request);
+      if (own.has(key)) continue;
+      // Kept as this block's own, so the page cache dropping it later changes nothing.
+      const hit = data.get(key);
+      if (hit !== undefined) {
+        add(key, hit);
+        continue;
+      }
       loaders.data(request.path, request.raw).then(
         (loaded) => {
           remember(`${scopeKey}|${key}`, loaded);
-          if (live) setData((previous) => new Map(previous).set(key, loaded));
+          if (live) add(key, loaded);
         },
         (cause: unknown) => {
           const error = cause instanceof Error ? cause.message : String(cause);
-          if (live) setData((previous) => new Map(previous).set(key, { ok: false, error }));
+          if (live) add(key, { ok: false, error });
         },
       );
     }
     return () => {
       live = false;
     };
-    // `data` is read only to skip requests already loaded; re-running on each
-    // arrival would refetch the requests still in flight.
-  }, [loaders, requestsKey, scopeKey]);
+    // `own` and `data` are read only to skip requests already read; re-running
+    // on each arrival would refetch the requests still in flight.
+  }, [loaders, requests, scopeKey]);
 
   return data;
 }
+
+const NO_FILES: ReadonlyMap<string, LoadedData> = new Map();
 
 /**
  * Images already read in this page, by block and src, as the data URLs the

@@ -44,6 +44,17 @@ abstract class EvalFailure extends Error {
 /** A problem local to one component: it becomes an Error node, siblings still render. */
 class RuntimeError extends EvalFailure {}
 
+/**
+ * A null read further: its message names the null's cause, the same for
+ * every component that read it, so siblings show it once (`shared`).
+ */
+class NullError extends RuntimeError {}
+
+/** An Error node's props: `shared` marks a cause siblings may share (NullError). */
+function errorProps(failure: EvalFailure): Record<string, Value> {
+  return failure instanceof NullError ? { message: failure.message, shared: true } : { message: failure.message };
+}
+
 /** A resource limit: evaluation stops. */
 class LimitError extends EvalFailure {}
 
@@ -196,6 +207,8 @@ class Interpreter {
   /** `#index` per enclosing map iteration, appended to node keys. */
   private suffix = "";
   private readonly cache = new Map<string, { readonly value: Value } | { readonly error: RuntimeError }>();
+  /** find() calls whose last run matched nothing (a match can be a null item). */
+  private readonly missedFinds = new WeakSet<Expr>();
 
   constructor(
     private readonly program: Program,
@@ -486,7 +499,7 @@ class Interpreter {
       const failure = this.recover(error, depth, suffix);
       return failure instanceof LoadPending
         ? this.node("Loading", key, { path: failure.path, component: type }, call.pos)
-        : this.node("Error", key, { message: failure.message }, call.pos);
+        : this.node("Error", key, errorProps(failure), call.pos);
     }
   }
 
@@ -584,7 +597,8 @@ class Interpreter {
         return value;
     }
     const cause = value === null ? this.nullCause(arg, scope) : null;
-    throw new RuntimeError(arg.pos, cause ?? `${label} needs ${EXPECTED[param.kind]}, got ${describe(value)}`);
+    if (cause !== null) throw new NullError(arg.pos, cause);
+    throw new RuntimeError(arg.pos, `${label} needs ${EXPECTED[param.kind]}, got ${describe(value)}`);
   }
 
   /**
@@ -601,23 +615,31 @@ class Interpreter {
       chain.unshift(link);
       if (link.type !== "member" && link.type !== "index") break;
     }
-    // Every link evaluated before, inside `expr`, so this re-reads; a failure here explains nothing.
-    const culprit = chain.find((link) => {
-      try {
-        return this.expr(link, scope) === null;
-      } catch {
-        return false;
-      }
-    });
+    // `expr` is null; the links inside it evaluated before, so this re-reads
+    // them on a budget of its own, leaving the evaluation's as it was. A
+    // failure here explains nothing.
+    const culprit = chain.find((link) => link === expr || this.isNull(link, scope));
     if (culprit === undefined) return null;
     const why = this.whyNull(culprit, scope);
     if (culprit === expr && why === null) return null;
     return `\`${shown(culprit)}\` is null${why === null ? "" : `: ${why}`}`;
   }
 
+  /** Whether `expr` reads null, without spending the evaluation's step and component budgets. */
+  private isNull(expr: Expr, scope: Scope | null): boolean {
+    const saved = { steps: this.steps, nodes: this.nodes, depth: this.depth, suffix: this.suffix };
+    try {
+      return this.expr(expr, scope) === null;
+    } catch {
+      return false;
+    } finally {
+      Object.assign(this, saved);
+    }
+  }
+
   /** What made `expr` null, when its own text doesn't say: a find that matched nothing, possibly behind a name. */
   private whyNull(expr: Expr, scope: Scope | null): string | null {
-    if (expr.type === "method" && expr.name === "find") return "find() matched nothing";
+    if (expr.type === "method" && expr.name === "find") return this.missedFinds.has(expr) ? "find() matched nothing" : null;
     if (expr.type !== "ident") return null;
     for (let current = scope; current !== null; current = current.parent) if (current.name === expr.name) return null;
     const decl = this.program.named.get(expr.name)?.value;
@@ -796,7 +818,7 @@ class Interpreter {
     const receiver = this.expr(call.object, scope);
     // Before the arguments: a map's arrow read on its own would report ARROW_ONLY, which points away from the null.
     if (receiver === null) {
-      throw new RuntimeError(call.pos, this.nullCause(call.object, scope) ?? `\`${shown(call.object)}\` is null, so \`.${call.name}()\` can't run`);
+      throw new NullError(call.pos, this.nullCause(call.object, scope) ?? `\`${shown(call.object)}\` is null, so \`.${call.name}()\` can't run`);
     }
     if (isList(receiver) && LAMBDA_METHODS.has(call.name)) return this.lambdaMethod(receiver, call, scope);
     const args = call.args.map((arg) => this.expr(arg, scope));
@@ -866,8 +888,12 @@ class Interpreter {
       }
       case "filter":
         return list.filter((item, index) => truthy(apply(item, index)));
-      case "find":
-        return list.find((item, index) => truthy(apply(item, index))) ?? null;
+      case "find": {
+        const at = list.findIndex((item, index) => truthy(apply(item, index)));
+        if (at < 0) this.missedFinds.add(call);
+        else this.missedFinds.delete(call);
+        return at < 0 ? null : list[at];
+      }
       case "some":
         return list.some((item, index) => truthy(apply(item, index)));
       default:
@@ -930,7 +956,7 @@ export function evaluate(
       roots.push(
         failure instanceof LoadPending
           ? { kind: "node", type: "Loading", key, props: { path: failure.path, component: null } }
-          : { kind: "node", type: "Error", key, props: { message: failure.message } },
+          : { kind: "node", type: "Error", key, props: errorProps(failure) },
       );
       if (failure instanceof LimitError) break;
     }

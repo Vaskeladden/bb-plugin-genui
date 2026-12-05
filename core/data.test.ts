@@ -406,4 +406,25 @@ Card("Eventyret", [Text(r.ide), Swatches(r.farger.map(f => ({value: f.hex, name:
     const { diagnostics } = evaluate(program(`m = Load("visning.json")\nList(m.farger.map(f => f.navn))`), {}, data('{"retninger": []}'));
     expect(diagnostics.map((d) => d.message)).toEqual(["`m.farger` is null, so `.map()` can't run"]);
   });
+
+  it("marks only that cause as shared, so independent errors with the same words all show", () => {
+    const { roots } = evaluate(program(SOURCE), {}, data('{"retninger": []}'));
+    expect(children(roots[0]).map((node) => node.props.shared)).toEqual([true, true]);
+    const plain = evaluate(program(`a = {}\nCard("x", [Text(a.sales), Text(a.costs)])`), {});
+    expect(children(plain.roots[0]).map((node) => [node.type, node.props.shared])).toEqual([
+      ["Error", undefined],
+      ["Error", undefined],
+    ]);
+  });
+
+  it("does not blame find() when it matched a null item", () => {
+    const { diagnostics } = evaluate(program(`r = [null, 1].find(x => true)\nList(r.items.map(i => i))`), {});
+    expect(diagnostics.map((d) => d.message)).toEqual(["`r` is null"]);
+  });
+
+  it("explains a null without spending the evaluation's budget", () => {
+    const { roots } = evaluate(program(`Text(range(0, 1000).map(x => Text(x))[1000])\nText("ok")`), {});
+    expect(roots.map((node) => node.type)).toEqual(["Error", "Text"]);
+  });
 });
+
