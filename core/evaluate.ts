@@ -583,7 +583,45 @@ class Interpreter {
       case "any":
         return value;
     }
-    throw new RuntimeError(arg.pos, `${label} needs ${EXPECTED[param.kind]}, got ${describe(value)}`);
+    const cause = value === null ? this.nullCause(arg, scope) : null;
+    throw new RuntimeError(arg.pos, cause ?? `${label} needs ${EXPECTED[param.kind]}, got ${describe(value)}`);
+  }
+
+  /**
+   * Why `expr`, which gave null, did: the innermost name or field on its
+   * chain that is null, when that says more than the null itself, as in
+   * "`r` is null: find() matched nothing" for `r.farger` with `r` a find
+   * that matched nothing. Every use of `r` then fails with the same words,
+   * which name the cause. Null when `expr` itself is the first null and
+   * nothing explains it.
+   */
+  private nullCause(expr: Expr, scope: Scope | null): string | null {
+    const chain: Expr[] = [];
+    for (let link: Expr = expr; ; link = link.object) {
+      chain.unshift(link);
+      if (link.type !== "member" && link.type !== "index") break;
+    }
+    // Every link evaluated before, inside `expr`, so this re-reads; a failure here explains nothing.
+    const culprit = chain.find((link) => {
+      try {
+        return this.expr(link, scope) === null;
+      } catch {
+        return false;
+      }
+    });
+    if (culprit === undefined) return null;
+    const why = this.whyNull(culprit, scope);
+    if (culprit === expr && why === null) return null;
+    return `\`${shown(culprit)}\` is null${why === null ? "" : `: ${why}`}`;
+  }
+
+  /** What made `expr` null, when its own text doesn't say: a find that matched nothing, possibly behind a name. */
+  private whyNull(expr: Expr, scope: Scope | null): string | null {
+    if (expr.type === "method" && expr.name === "find") return "find() matched nothing";
+    if (expr.type !== "ident") return null;
+    for (let current = scope; current !== null; current = current.parent) if (current.name === expr.name) return null;
+    const decl = this.program.named.get(expr.name)?.value;
+    return decl === undefined || decl.type === "arrow" ? null : this.whyNull(decl, null);
   }
 
   /** Flattens children: strings/numbers become Text nodes, null/false are dropped. */
@@ -756,6 +794,10 @@ class Interpreter {
 
   private method(call: Extract<Expr, { type: "method" }>, scope: Scope | null): Value {
     const receiver = this.expr(call.object, scope);
+    // Before the arguments: a map's arrow read on its own would report ARROW_ONLY, which points away from the null.
+    if (receiver === null) {
+      throw new RuntimeError(call.pos, this.nullCause(call.object, scope) ?? `\`${shown(call.object)}\` is null, so \`.${call.name}()\` can't run`);
+    }
     if (isList(receiver) && LAMBDA_METHODS.has(call.name)) return this.lambdaMethod(receiver, call, scope);
     const args = call.args.map((arg) => this.expr(arg, scope));
     const label = `.${call.name}()`;
@@ -831,6 +873,28 @@ class Interpreter {
       default:
         return list.every((item, index) => truthy(apply(item, index)));
     }
+  }
+}
+
+/** Short source text for an expression named in a message: `m.retninger.find(...)`. */
+function shown(expr: Expr): string {
+  switch (expr.type) {
+    case "ident":
+      return expr.name;
+    case "state":
+      return `$${expr.name}`;
+    case "literal":
+      return JSON.stringify(expr.value);
+    case "member":
+      return `${shown(expr.object)}.${expr.name}`;
+    case "index":
+      return `${shown(expr.object)}[${shown(expr.index)}]`;
+    case "method":
+      return `${shown(expr.object)}.${expr.name}(...)`;
+    case "call":
+      return `${expr.name}(...)`;
+    default:
+      return "…";
   }
 }
 

@@ -162,9 +162,9 @@ function UiFence({
   const lastGood = useRef(result.program === null ? null : result);
   if (result.program !== null) lastGood.current = result;
   const shown = lastGood.current;
-  const data = useLoadedData({ threadId }, shown?.program ?? null);
+  const data = useLoadedData({ threadId }, shown?.program ?? null, stateKey);
   const loadImage = useImageLoader({ threadId }, stateKey);
-  const readText = useTextLoader({ threadId });
+  const readText = useTextLoader({ threadId }, stateKey);
   const loadAudio = useAudioLoader({ threadId });
   const loadAsset = useAssetLoader({ threadId });
   const answers = useAnswerTarget(threadId, messageId, fence, actions, origin);

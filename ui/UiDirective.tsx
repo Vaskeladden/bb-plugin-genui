@@ -88,9 +88,9 @@ function StoredUi({
     }),
     [sdk, threadId, messageId, reply],
   );
-  const data = useLoadedData({ threadId }, compiled.program);
+  const data = useLoadedData({ threadId }, compiled.program, `bb.genui.state:${id}`);
   const loadImage = useImageLoader({ threadId }, `bb.genui.state:${id}`);
-  const readText = useTextLoader({ threadId });
+  const readText = useTextLoader({ threadId }, `bb.genui.state:${id}`);
   const loadAudio = useAudioLoader({ threadId });
   const loadAsset = useAssetLoader({ threadId });
   const superseded = useSuperseded(threadId, messageId);

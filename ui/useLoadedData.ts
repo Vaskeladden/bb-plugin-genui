@@ -51,10 +51,13 @@ function useLoaders(scope: FileScope): Loaders {
 }
 
 /**
- * Files already read in this page, by scope and request: a block BB's
+ * Files already read in this page, by block and request: a block BB's
  * timeline remounts as the user scrolls back renders with them at once,
- * instead of showing loading placeholders and growing under the reader. Failures are
- * not kept, so a file written later still loads; a reload reads afresh.
+ * instead of showing loading placeholders and growing under the reader.
+ * Per block, like IMAGES: a later reply that reads a file rewritten at the
+ * same path reads it afresh, while an old reply keeps what it showed.
+ * Failures are not kept, so a file written later still loads; a reload
+ * reads afresh.
  */
 const LOADED = new Map<string, LoadedData>();
 const MAX_LOADED = 200;
@@ -66,10 +69,19 @@ function remember(key: string, loaded: LoadedData): void {
   if (LOADED.size > MAX_LOADED) LOADED.delete(LOADED.keys().next().value!);
 }
 
-/** The spec's files keyed by `dataKey`; a request still in flight has no entry. */
-export function useLoadedData(scope: FileScope, program: Program | null): ReadonlyMap<string, LoadedData> {
+/** Where a block's files and images are kept in this page: its thread (or the gallery) and the block's state key. */
+function blockKey(scope: FileScope, block: string | null): string {
+  return `${scope === "gallery" ? "gallery" : scope.threadId}|${block ?? ""}`;
+}
+
+/**
+ * The spec's files keyed by `dataKey`; a request still in flight has no
+ * entry. `block` is the block's state key (the gallery shares one), so the
+ * block reuses only the copies it read itself.
+ */
+export function useLoadedData(scope: FileScope, program: Program | null, block: string | null = null): ReadonlyMap<string, LoadedData> {
   const loaders = useLoaders(scope);
-  const scopeKey = scope === "gallery" ? "gallery" : scope.threadId;
+  const scopeKey = blockKey(scope, block);
   // Streaming recompiles the program often; refetch only when the requests change.
   const requestsKey = useMemo(() => (program === null ? "[]" : JSON.stringify(collectLoads(program))), [program]);
   const [data, setData] = useState<ReadonlyMap<string, LoadedData>>(() => {
@@ -146,7 +158,7 @@ const imageSizes = persistedStore("bb.genui.image-sizes", 1000);
  */
 export function useImageLoader(scope: FileScope, block: string | null = null): ImageLoader {
   const loaders = useLoaders(scope);
-  const scopeKey = `${scope === "gallery" ? "gallery" : scope.threadId}|${block ?? ""}`;
+  const scopeKey = blockKey(scope, block);
   return useMemo(() => {
     const load = (src: string): Promise<ImageUrl> => {
       const key = `${scopeKey}|${src}`;
@@ -290,11 +302,11 @@ export function useAssetLoader(scope: FileScope): (src: string) => Promise<Asset
 /**
  * Reads text files (thread or gallery) for components that show code at a
  * location they found in their data (a stack frame, a finding). Shares the
- * page's cache of raw reads with Snippet; failures are not kept.
+ * block's cache of raw reads with its Snippets; failures are not kept.
  */
-export function useTextLoader(scope: FileScope): (path: string) => Promise<TextFile> {
+export function useTextLoader(scope: FileScope, block: string | null = null): (path: string) => Promise<TextFile> {
   const loaders = useLoaders(scope);
-  const scopeKey = scope === "gallery" ? "gallery" : scope.threadId;
+  const scopeKey = blockKey(scope, block);
   return useCallback(
     async (path: string): Promise<TextFile> => {
       const key = `${scopeKey}|${dataKey({ path, raw: true })}`;

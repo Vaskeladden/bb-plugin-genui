@@ -378,3 +378,32 @@ describe("evaluate Snippet", () => {
     expect(snippet('Snippet("LICENSE")').language).toBeNull();
   });
 });
+
+describe("a find() that matched nothing", () => {
+  const SOURCE = `m = Load("visning.json")
+r = m.retninger.find(x => x.navn == "Eventyret")
+Card("Eventyret", [Text(r.ide), Swatches(r.farger.map(f => ({value: f.hex, name: f.navn})))])`;
+  const data = (text: string) => new Map([[dataKey({ path: "visning.json", raw: false }), parseDataFile("visning.json", text)]]);
+
+  it("names the null variable in every error it causes, not the arrow passed to map", () => {
+    const { roots, diagnostics } = evaluate(program(SOURCE), {}, data('{"retninger": [{"navn": "Annet", "ide": "x", "farger": []}]}'));
+    const messages = children(roots[0]).map((node) => (node.type === "Error" ? node.props.message : node.type));
+    expect(messages).toEqual(["`r` is null: find() matched nothing", "`r` is null: find() matched nothing"]);
+    expect(diagnostics.map((d) => d.message)).not.toContain(expect.stringContaining("arrow functions"));
+  });
+
+  it("renders once the file has the entry", () => {
+    const { roots, diagnostics } = evaluate(
+      program(SOURCE),
+      {},
+      data('{"retninger": [{"navn": "Eventyret", "ide": "Skog", "farger": [{"hex": "#123456", "navn": "Mose"}]}]}'),
+    );
+    expect(diagnostics).toEqual([]);
+    expect(children(roots[0]).map((node) => node.type)).toEqual(["Text", "Swatches"]);
+  });
+
+  it("says which field is missing when nothing deeper explains the null", () => {
+    const { diagnostics } = evaluate(program(`m = Load("visning.json")\nList(m.farger.map(f => f.navn))`), {}, data('{"retninger": []}'));
+    expect(diagnostics.map((d) => d.message)).toEqual(["`m.farger` is null, so `.map()` can't run"]);
+  });
+});
