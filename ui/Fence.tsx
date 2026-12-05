@@ -159,9 +159,10 @@ function UiFence({
 }) {
   const result = useMemo(() => compileStreaming(code), [code]);
   // While the reply streams, an unparseable prefix keeps the last good render.
-  const lastGood = useRef(result.program === null ? null : result);
-  if (result.program !== null) lastGood.current = result;
-  const shown = lastGood.current;
+  // Per block: a row BB hands another block never shows (or reads the files of) the one before.
+  const lastGood = useRef<{ readonly block: string; readonly result: typeof result } | null>(null);
+  if (result.program !== null) lastGood.current = { block: stateKey, result };
+  const shown = lastGood.current?.block === stateKey ? lastGood.current.result : null;
   const data = useLoadedData({ threadId }, shown?.program ?? null, stateKey);
   const loadImage = useImageLoader({ threadId }, stateKey);
   const readText = useTextLoader({ threadId }, stateKey);

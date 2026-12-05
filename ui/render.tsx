@@ -198,19 +198,28 @@ export function RenderNode({ node, captioned = true }: { node: UiNode; captioned
  * reply streams keeps its earlier buttons mounted. `isolate` puts each node
  * (and each grouped button) behind its own NodeBoundary, for the roots.
  */
+/**
+ * Siblings without a repeat of an error with the same cause: one null (a
+ * find that matched nothing) fails every sibling that reads it, so it is
+ * said once. Errors without a known cause all stay.
+ */
+export function oncePerCause(nodes: readonly UiNode[]): readonly UiNode[] {
+  const causes = new Set<string>();
+  return nodes.filter((node) => {
+    const cause = node.type === "Error" ? node.props.cause : undefined;
+    if (typeof cause !== "string") return true;
+    if (causes.has(cause)) return false;
+    causes.add(cause);
+    return true;
+  });
+}
+
 export function RenderNodes({ nodes, isolate = false }: { nodes: readonly UiNode[]; isolate?: boolean }): ReactNode {
   // A named value used twice under one parent yields the same key twice.
   const seen = new Set<string>();
-  // One null (a find that matched nothing) fails every sibling that reads it with the same words: say it once.
-  const shared = new Set<string>();
   const out: ReactNode[] = [];
   let run: GroupedButton[] | null = null;
-  nodes.forEach((node, index) => {
-    if (node.type === "Error" && node.props.shared === true) {
-      const message = text(node.props.message);
-      if (shared.has(message)) return;
-      shared.add(message);
-    }
+  oncePerCause(nodes).forEach((node, index) => {
     const key = seen.has(node.key) ? `${node.key}@${index}` : node.key;
     seen.add(node.key);
     const element = isolate ? (

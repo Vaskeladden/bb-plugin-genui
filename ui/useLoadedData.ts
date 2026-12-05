@@ -59,14 +59,30 @@ function useLoaders(scope: FileScope): Loaders {
  * Failures are not kept, so a file written later still loads; a reload
  * reads afresh.
  */
-const LOADED = new Map<string, LoadedData>();
+const LOADED = new Map<string, { readonly loaded: LoadedData; readonly chars: number }>();
 const MAX_LOADED = 500;
+/** Characters of file content kept, about: each block keeps its own copy of a file. */
+const MAX_LOADED_CHARS = 64 * 1024 * 1024;
+let loadedChars = 0;
 
 function remember(key: string, loaded: LoadedData): void {
   if (!loaded.ok) return;
+  forgetLoaded(key);
+  const chars = typeof loaded.value === "string" ? loaded.value.length : (JSON.stringify(loaded.value)?.length ?? 0);
+  LOADED.set(key, { loaded, chars });
+  loadedChars += chars;
+  while (LOADED.size > 1 && (LOADED.size > MAX_LOADED || loadedChars > MAX_LOADED_CHARS)) forgetLoaded(LOADED.keys().next().value!);
+}
+
+function forgetLoaded(key: string): void {
+  const entry = LOADED.get(key);
+  if (entry === undefined) return;
   LOADED.delete(key);
-  LOADED.set(key, loaded);
-  if (LOADED.size > MAX_LOADED) LOADED.delete(LOADED.keys().next().value!);
+  loadedChars -= entry.chars;
+}
+
+function cachedLoad(key: string): LoadedData | undefined {
+  return LOADED.get(key)?.loaded;
 }
 
 /** Where a block's files and images are kept in this page: its thread (or the gallery) and the block's state key. */
@@ -99,7 +115,7 @@ export function useLoadedData(scope: FileScope, program: Program | null, block: 
     const found = new Map<string, LoadedData>();
     for (const request of requests) {
       const key = dataKey(request);
-      const hit = own.get(key) ?? LOADED.get(`${scopeKey}|${key}`);
+      const hit = own.get(key) ?? cachedLoad(`${scopeKey}|${key}`);
       if (hit !== undefined) found.set(key, hit);
     }
     return found;
@@ -332,7 +348,7 @@ export function useTextLoader(scope: FileScope, block: string | null = null): (p
       const key = `${scopeKey}|${dataKey({ path, raw: true })}`;
       const read = (loaded: LoadedData): TextFile =>
         !loaded.ok ? loaded : typeof loaded.value === "string" ? { ok: true, text: loaded.value } : { ok: false, error: `${path} is not a text file` };
-      const cached = LOADED.get(key);
+      const cached = cachedLoad(key);
       if (cached !== undefined) return read(cached);
       try {
         const loaded = await loaders.data(path, true);

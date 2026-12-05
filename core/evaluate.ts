@@ -45,14 +45,23 @@ abstract class EvalFailure extends Error {
 class RuntimeError extends EvalFailure {}
 
 /**
- * A null read further: its message names the null's cause, the same for
- * every component that read it, so siblings show it once (`shared`).
+ * A null read further: its message names the null's cause, and `cause`
+ * identifies it (the named value, or where the null came from), so siblings
+ * that read the same null show it once.
  */
-class NullError extends RuntimeError {}
+class NullError extends RuntimeError {
+  constructor(
+    pos: Pos,
+    message: string,
+    readonly cause: string,
+  ) {
+    super(pos, message);
+  }
+}
 
-/** An Error node's props: `shared` marks a cause siblings may share (NullError). */
+/** An Error node's props: `cause` (NullError) lets siblings that share it show it once. */
 function errorProps(failure: EvalFailure): Record<string, Value> {
-  return failure instanceof NullError ? { message: failure.message, shared: true } : { message: failure.message };
+  return failure instanceof NullError ? { message: failure.message, cause: failure.cause } : { message: failure.message };
 }
 
 /** A resource limit: evaluation stops. */
@@ -209,6 +218,8 @@ class Interpreter {
   private readonly cache = new Map<string, { readonly value: Value } | { readonly error: RuntimeError }>();
   /** find() calls whose last run matched nothing (a match can be a null item). */
   private readonly missedFinds = new WeakSet<Expr>();
+  /** Steps left, for the whole evaluation, for re-reads that explain a null (`isNull`). */
+  private probeSteps: number = LIMITS.steps;
 
   constructor(
     private readonly program: Program,
@@ -597,7 +608,7 @@ class Interpreter {
         return value;
     }
     const cause = value === null ? this.nullCause(arg, scope) : null;
-    if (cause !== null) throw new NullError(arg.pos, cause);
+    if (cause !== null) throw new NullError(arg.pos, cause.message, cause.id);
     throw new RuntimeError(arg.pos, `${label} needs ${EXPECTED[param.kind]}, got ${describe(value)}`);
   }
 
@@ -609,7 +620,7 @@ class Interpreter {
    * which name the cause. Null when `expr` itself is the first null and
    * nothing explains it.
    */
-  private nullCause(expr: Expr, scope: Scope | null): string | null {
+  private nullCause(expr: Expr, scope: Scope | null): { message: string; id: string } | null {
     const chain: Expr[] = [];
     for (let link: Expr = expr; ; link = link.object) {
       chain.unshift(link);
@@ -622,17 +633,33 @@ class Interpreter {
     if (culprit === undefined) return null;
     const why = this.whyNull(culprit, scope);
     if (culprit === expr && why === null) return null;
-    return `\`${shown(culprit)}\` is null${why === null ? "" : `: ${why}`}`;
+    return { message: `\`${shown(culprit)}\` is null${why === null ? "" : `: ${why}`}`, id: this.causeId(culprit) };
   }
 
-  /** Whether `expr` reads null, without spending the evaluation's step and component budgets. */
+  /** What a null came from: a top-level name, or the expression where it was read (per map item). */
+  private causeId(expr: Expr): string {
+    return expr.type === "ident" && this.program.named.has(expr.name)
+      ? `name:${expr.name}`
+      : `at:${expr.pos.line}:${expr.pos.column}${this.suffix}`;
+  }
+
+  /**
+   * Whether `expr` reads null. Spends neither the evaluation's step nor its
+   * component budget, so explaining one error never fails the rest of the
+   * UI, but all re-reads of an evaluation share one budget as large: past
+   * it, nulls go unexplained.
+   */
   private isNull(expr: Expr, scope: Scope | null): boolean {
-    const saved = { steps: this.steps, nodes: this.nodes, depth: this.depth, suffix: this.suffix };
+    if (this.probeSteps <= 0) return false;
+    const saved = { steps: this.steps, stepLimit: this.stepLimit, nodes: this.nodes, depth: this.depth, suffix: this.suffix };
+    this.steps = 0;
+    this.stepLimit = this.probeSteps;
     try {
       return this.expr(expr, scope) === null;
     } catch {
       return false;
     } finally {
+      this.probeSteps -= this.steps;
       Object.assign(this, saved);
     }
   }
@@ -818,7 +845,10 @@ class Interpreter {
     const receiver = this.expr(call.object, scope);
     // Before the arguments: a map's arrow read on its own would report ARROW_ONLY, which points away from the null.
     if (receiver === null) {
-      throw new NullError(call.pos, this.nullCause(call.object, scope) ?? `\`${shown(call.object)}\` is null, so \`.${call.name}()\` can't run`);
+      const cause = this.nullCause(call.object, scope);
+      throw cause === null
+        ? new NullError(call.pos, `\`${shown(call.object)}\` is null, so \`.${call.name}()\` can't run`, this.causeId(call.object))
+        : new NullError(call.pos, cause.message, cause.id);
     }
     if (isList(receiver) && LAMBDA_METHODS.has(call.name)) return this.lambdaMethod(receiver, call, scope);
     const args = call.args.map((arg) => this.expr(arg, scope));

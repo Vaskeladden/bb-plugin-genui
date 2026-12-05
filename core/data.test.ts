@@ -407,14 +407,19 @@ Card("Eventyret", [Text(r.ide), Swatches(r.farger.map(f => ({value: f.hex, name:
     expect(diagnostics.map((d) => d.message)).toEqual(["`m.farger` is null, so `.map()` can't run"]);
   });
 
-  it("marks only that cause as shared, so independent errors with the same words all show", () => {
+  it("marks the errors with their cause, so only those of one null are said once", () => {
     const { roots } = evaluate(program(SOURCE), {}, data('{"retninger": []}'));
-    expect(children(roots[0]).map((node) => node.props.shared)).toEqual([true, true]);
+    expect(children(roots[0]).map((node) => node.props.cause)).toEqual(["name:r", "name:r"]);
     const plain = evaluate(program(`a = {}\nCard("x", [Text(a.sales), Text(a.costs)])`), {});
-    expect(children(plain.roots[0]).map((node) => [node.type, node.props.shared])).toEqual([
+    expect(children(plain.roots[0]).map((node) => [node.type, node.props.cause])).toEqual([
       ["Error", undefined],
       ["Error", undefined],
     ]);
+    // Two finds that each miss read alike but are two causes.
+    const two = evaluate(program(`items = [{n: 1}]\nCard("x", [Text(items.find(x => x.n == 2).a), Text(items.find(x => x.n == 3).a)])`), {});
+    const [first, second] = children(two.roots[0]);
+    expect(first.props.message).toBe(second.props.message);
+    expect(first.props.cause).not.toBe(second.props.cause);
   });
 
   it("does not blame find() when it matched a null item", () => {

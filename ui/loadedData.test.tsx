@@ -51,6 +51,9 @@ Card("Eventyret", [Text(r.ide), Swatches(r.farger.map(f => ({value: f.hex, name:
 
 let container: HTMLDivElement;
 let root: Root;
+/** A thread of its own per test: the page's file cache outlives a test. */
+let thread = "";
+let threads = 0;
 
 /** Replies of one thread, each showing one ```ui block, by reply number. */
 function renderReplies(replies: Readonly<Record<number, string>>): void {
@@ -63,7 +66,7 @@ function renderReplies(replies: Readonly<Record<number, string>>): void {
             status="closed"
             code={code}
             index={0}
-            message={{ id: `thread:assistant:${reply}`, threadId: "thread", turnId: "turn", projectId: "project" }}
+            message={{ id: `${thread}:assistant:${reply}`, threadId: thread, turnId: "turn", projectId: "project" }}
             Original={() => null}
           />
         </div>
@@ -82,7 +85,7 @@ function renderRow(n: number, code: string): void {
           status="closed"
           code={code}
           index={0}
-          message={{ id: `thread:assistant:${n}`, threadId: "thread", turnId: "turn", projectId: "project" }}
+          message={{ id: `${thread}:assistant:${n}`, threadId: thread, turnId: "turn", projectId: "project" }}
           Original={() => null}
         />
       </div>,
@@ -98,7 +101,7 @@ function renderDirective(n: number, id: string): void {
         <UiDirective
           attributes={{ id }}
           source={`::ui{id="${id}"}`}
-          message={{ id: `thread:assistant:${n}`, threadId: "thread", turnId: "turn", projectId: "project" }}
+          message={{ id: `${thread}:assistant:${n}`, threadId: thread, turnId: "turn", projectId: "project" }}
           openWorkspaceFile={() => false}
         />
       </div>,
@@ -125,6 +128,7 @@ beforeEach(() => {
   );
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 720, 0));
   files.clear();
+  thread = `thread${++threads}`;
   rpc.call.mockClear();
   container = document.createElement("div");
   document.body.append(container);
@@ -178,8 +182,10 @@ describe("a file rewritten between two replies", () => {
     await settle();
     expect(reply("row")).toMatch(/^Rolig(?!,)/);
     files.set(PATH, SECOND);
+    const before = loads();
     renderRow(2, LIST);
     await settle();
+    expect(loads()).toBe(before + 1);
     expect(reply("row")).toMatch(/^Rolig, Eventyret/);
   });
 
@@ -194,5 +200,12 @@ describe("a file rewritten between two replies", () => {
     renderDirective(1, "abcdefghij");
     await settle();
     expect(reply(1)).toMatch(/^Rolig(?!,)/);
+  });
+
+  it("says it once inside a Row too", async () => {
+    files.set(PATH, FIRST);
+    renderReplies({ 1: FIND.replace('Card("Eventyret", [', 'Row([') });
+    await settle();
+    expect(reply(1).split("`r` is null: find() matched nothing").length - 1).toBe(1);
   });
 });
