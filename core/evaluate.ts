@@ -633,14 +633,17 @@ class Interpreter {
     if (culprit === undefined) return null;
     const why = this.whyNull(culprit, scope);
     if (culprit === expr && why === null) return null;
-    return { message: `\`${shown(culprit)}\` is null${why === null ? "" : `: ${why}`}`, id: this.causeId(culprit) };
+    return { message: `\`${shown(culprit)}\` is null${why === null ? "" : `: ${why}`}`, id: this.causeId(culprit, scope) };
   }
 
   /** What a null came from: a top-level name, or the expression where it was read (per map item). */
-  private causeId(expr: Expr): string {
-    return expr.type === "ident" && this.program.named.has(expr.name)
-      ? `name:${expr.name}`
-      : `at:${expr.pos.line}:${expr.pos.column}${this.suffix}`;
+  private causeId(expr: Expr, scope: Scope | null): string {
+    if (expr.type === "ident" && this.program.named.has(expr.name)) {
+      let local = false;
+      for (let current = scope; current !== null && !local; current = current.parent) local = current.name === expr.name;
+      if (!local) return `name:${expr.name}`;
+    }
+    return `at:${expr.pos.line}:${expr.pos.column}${this.suffix}`;
   }
 
   /**
@@ -847,7 +850,7 @@ class Interpreter {
     if (receiver === null) {
       const cause = this.nullCause(call.object, scope);
       throw cause === null
-        ? new NullError(call.pos, `\`${shown(call.object)}\` is null, so \`.${call.name}()\` can't run`, this.causeId(call.object))
+        ? new NullError(call.pos, `\`${shown(call.object)}\` is null, so \`.${call.name}()\` can't run`, this.causeId(call.object, scope))
         : new NullError(call.pos, cause.message, cause.id);
     }
     if (isList(receiver) && LAMBDA_METHODS.has(call.name)) return this.lambdaMethod(receiver, call, scope);

@@ -431,5 +431,12 @@ Card("Eventyret", [Text(r.ide), Swatches(r.farger.map(f => ({value: f.hex, name:
     const { roots } = evaluate(program(`Text(range(0, 1000).map(x => Text(x))[1000])\nText("ok")`), {});
     expect(roots.map((node) => node.type)).toEqual(["Error", "Text"]);
   });
+
+  it("does not take a parameter for the top-level name it shadows", () => {
+    const source = `r = [1].find(x => x == 2)\nf = r => Text(r.a)\nCard("x", [f(null), Text(r.b)])`;
+    const [param, top] = children(evaluate(program(source), {}).roots[0]);
+    expect(top.props.cause).toBe("name:r");
+    expect(param.props.cause).not.toBe("name:r");
+  });
 });
 
