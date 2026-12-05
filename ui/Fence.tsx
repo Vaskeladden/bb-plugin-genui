@@ -91,7 +91,9 @@ export const Fence = memo(function Fence({
   return language === "app" ? (
     <AppFence code={code} complete={complete} stateKey={stateKey} threadId={threadId} messageId={messageId} fence={fence} actions={actions} origin={origin} />
   ) : (
+    // Keyed by block: a row BB hands another reply's block starts over, never showing the files or program of the one before.
     <UiFence
+      key={stateKey}
       code={code}
       complete={complete}
       stateKey={stateKey}
@@ -162,9 +164,9 @@ function UiFence({
   const lastGood = useRef(result.program === null ? null : result);
   if (result.program !== null) lastGood.current = result;
   const shown = lastGood.current;
-  const data = useLoadedData({ threadId }, shown?.program ?? null);
+  const data = useLoadedData({ threadId }, shown?.program ?? null, stateKey);
   const loadImage = useImageLoader({ threadId }, stateKey);
-  const readText = useTextLoader({ threadId });
+  const readText = useTextLoader({ threadId }, stateKey);
   const loadAudio = useAudioLoader({ threadId });
   const loadAsset = useAssetLoader({ threadId });
   const answers = useAnswerTarget(threadId, messageId, fence, actions, origin);

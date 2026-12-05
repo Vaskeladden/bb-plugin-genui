@@ -3,7 +3,7 @@ import { sameCaption, sourceCaption } from "../../core/source";
 import type { UiNode } from "../../core/types";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
-import { RenderNode, RenderNodes } from "../render";
+import { oncePerCause, RenderNode, RenderNodes } from "../render";
 import { CardActionsContext, CardDepthContext, InNextMoveContext } from "../runtime";
 import { finiteNumber, list, nodes, optionalText, text, type Props } from "../values";
 import { RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight, type Entrance } from "./motion";
@@ -113,7 +113,7 @@ function RowItem({ className, children }: { className: string; children: ReactNo
 }
 
 export function Row({ props }: { props: Props }) {
-  const children = nodes(props.children);
+  const children = oncePerCause(nodes(props.children));
   // A row of metrics is a stat strip: an even grid that reflows by width.
   if (children.length > 1 && children.every((child) => child.type === "Metric")) {
     // Metrics read from one file (or given one source) name it once, under the strip.
@@ -173,7 +173,7 @@ const TILE_GAP = "0.75rem";
  * fewer on narrow containers (each column stays at least 8rem).
  */
 export function Grid({ props }: { props: Props }) {
-  const children = nodes(props.children);
+  const children = oncePerCause(nodes(props.children));
   const requested = finiteNumber(props.columns);
   const columns = requested === null ? null : Math.min(6, Math.max(1, Math.round(requested)));
   if (children.length === 0) return null;

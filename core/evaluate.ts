@@ -44,6 +44,26 @@ abstract class EvalFailure extends Error {
 /** A problem local to one component: it becomes an Error node, siblings still render. */
 class RuntimeError extends EvalFailure {}
 
+/**
+ * A null read further: its message names the null's cause, and `cause`
+ * identifies it (the named value, or where the null came from), so siblings
+ * that read the same null show it once.
+ */
+class NullError extends RuntimeError {
+  constructor(
+    pos: Pos,
+    message: string,
+    readonly cause: string,
+  ) {
+    super(pos, message);
+  }
+}
+
+/** An Error node's props: `cause` (NullError) lets siblings that share it show it once. */
+function errorProps(failure: EvalFailure): Record<string, Value> {
+  return failure instanceof NullError ? { message: failure.message, cause: failure.cause } : { message: failure.message };
+}
+
 /** A resource limit: evaluation stops. */
 class LimitError extends EvalFailure {}
 
@@ -196,6 +216,10 @@ class Interpreter {
   /** `#index` per enclosing map iteration, appended to node keys. */
   private suffix = "";
   private readonly cache = new Map<string, { readonly value: Value } | { readonly error: RuntimeError }>();
+  /** find() calls whose last run matched nothing (a match can be a null item). */
+  private readonly missedFinds = new WeakSet<Expr>();
+  /** Steps left, for the whole evaluation, for re-reads that explain a null (`isNull`). */
+  private probeSteps: number = LIMITS.steps;
 
   constructor(
     private readonly program: Program,
@@ -486,7 +510,7 @@ class Interpreter {
       const failure = this.recover(error, depth, suffix);
       return failure instanceof LoadPending
         ? this.node("Loading", key, { path: failure.path, component: type }, call.pos)
-        : this.node("Error", key, { message: failure.message }, call.pos);
+        : this.node("Error", key, errorProps(failure), call.pos);
     }
   }
 
@@ -583,7 +607,73 @@ class Interpreter {
       case "any":
         return value;
     }
+    const cause = value === null ? this.nullCause(arg, scope) : null;
+    if (cause !== null) throw new NullError(arg.pos, cause.message, cause.id);
     throw new RuntimeError(arg.pos, `${label} needs ${EXPECTED[param.kind]}, got ${describe(value)}`);
+  }
+
+  /**
+   * Why `expr`, which gave null, did: the innermost name or field on its
+   * chain that is null, when that says more than the null itself, as in
+   * "`r` is null: find() matched nothing" for `r.farger` with `r` a find
+   * that matched nothing. Every use of `r` then fails with the same words,
+   * which name the cause. Null when `expr` itself is the first null and
+   * nothing explains it.
+   */
+  private nullCause(expr: Expr, scope: Scope | null): { message: string; id: string } | null {
+    const chain: Expr[] = [];
+    for (let link: Expr = expr; ; link = link.object) {
+      chain.unshift(link);
+      if (link.type !== "member" && link.type !== "index") break;
+    }
+    // `expr` is null; the links inside it evaluated before, so this re-reads
+    // them on a budget of its own, leaving the evaluation's as it was. A
+    // failure here explains nothing.
+    const culprit = chain.find((link) => link === expr || this.isNull(link, scope));
+    if (culprit === undefined) return null;
+    const why = this.whyNull(culprit, scope);
+    if (culprit === expr && why === null) return null;
+    return { message: `\`${shown(culprit)}\` is null${why === null ? "" : `: ${why}`}`, id: this.causeId(culprit, scope) };
+  }
+
+  /** What a null came from: a top-level name, or the expression where it was read (per map item). */
+  private causeId(expr: Expr, scope: Scope | null): string {
+    if (expr.type === "ident" && this.program.named.has(expr.name)) {
+      let local = false;
+      for (let current = scope; current !== null && !local; current = current.parent) local = current.name === expr.name;
+      if (!local) return `name:${expr.name}`;
+    }
+    return `at:${expr.pos.line}:${expr.pos.column}${this.suffix}`;
+  }
+
+  /**
+   * Whether `expr` reads null. Spends neither the evaluation's step nor its
+   * component budget, so explaining one error never fails the rest of the
+   * UI, but all re-reads of an evaluation share one budget as large: past
+   * it, nulls go unexplained.
+   */
+  private isNull(expr: Expr, scope: Scope | null): boolean {
+    if (this.probeSteps <= 0) return false;
+    const saved = { steps: this.steps, stepLimit: this.stepLimit, nodes: this.nodes, depth: this.depth, suffix: this.suffix };
+    this.steps = 0;
+    this.stepLimit = this.probeSteps;
+    try {
+      return this.expr(expr, scope) === null;
+    } catch {
+      return false;
+    } finally {
+      this.probeSteps -= this.steps;
+      Object.assign(this, saved);
+    }
+  }
+
+  /** What made `expr` null, when its own text doesn't say: a find that matched nothing, possibly behind a name. */
+  private whyNull(expr: Expr, scope: Scope | null): string | null {
+    if (expr.type === "method" && expr.name === "find") return this.missedFinds.has(expr) ? "find() matched nothing" : null;
+    if (expr.type !== "ident") return null;
+    for (let current = scope; current !== null; current = current.parent) if (current.name === expr.name) return null;
+    const decl = this.program.named.get(expr.name)?.value;
+    return decl === undefined || decl.type === "arrow" ? null : this.whyNull(decl, null);
   }
 
   /** Flattens children: strings/numbers become Text nodes, null/false are dropped. */
@@ -756,6 +846,13 @@ class Interpreter {
 
   private method(call: Extract<Expr, { type: "method" }>, scope: Scope | null): Value {
     const receiver = this.expr(call.object, scope);
+    // Before the arguments: a map's arrow read on its own would report ARROW_ONLY, which points away from the null.
+    if (receiver === null) {
+      const cause = this.nullCause(call.object, scope);
+      throw cause === null
+        ? new NullError(call.pos, `\`${shown(call.object)}\` is null, so \`.${call.name}()\` can't run`, this.causeId(call.object, scope))
+        : new NullError(call.pos, cause.message, cause.id);
+    }
     if (isList(receiver) && LAMBDA_METHODS.has(call.name)) return this.lambdaMethod(receiver, call, scope);
     const args = call.args.map((arg) => this.expr(arg, scope));
     const label = `.${call.name}()`;
@@ -824,13 +921,39 @@ class Interpreter {
       }
       case "filter":
         return list.filter((item, index) => truthy(apply(item, index)));
-      case "find":
-        return list.find((item, index) => truthy(apply(item, index))) ?? null;
+      case "find": {
+        const at = list.findIndex((item, index) => truthy(apply(item, index)));
+        if (at < 0) this.missedFinds.add(call);
+        else this.missedFinds.delete(call);
+        return at < 0 ? null : list[at];
+      }
       case "some":
         return list.some((item, index) => truthy(apply(item, index)));
       default:
         return list.every((item, index) => truthy(apply(item, index)));
     }
+  }
+}
+
+/** Short source text for an expression named in a message: `m.retninger.find(...)`. */
+function shown(expr: Expr): string {
+  switch (expr.type) {
+    case "ident":
+      return expr.name;
+    case "state":
+      return `$${expr.name}`;
+    case "literal":
+      return JSON.stringify(expr.value);
+    case "member":
+      return `${shown(expr.object)}.${expr.name}`;
+    case "index":
+      return `${shown(expr.object)}[${shown(expr.index)}]`;
+    case "method":
+      return `${shown(expr.object)}.${expr.name}(...)`;
+    case "call":
+      return `${expr.name}(...)`;
+    default:
+      return "…";
   }
 }
 
@@ -866,7 +989,7 @@ export function evaluate(
       roots.push(
         failure instanceof LoadPending
           ? { kind: "node", type: "Loading", key, props: { path: failure.path, component: null } }
-          : { kind: "node", type: "Error", key, props: { message: failure.message } },
+          : { kind: "node", type: "Error", key, props: errorProps(failure) },
       );
       if (failure instanceof LimitError) break;
     }

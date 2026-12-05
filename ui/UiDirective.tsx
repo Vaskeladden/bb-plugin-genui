@@ -88,9 +88,10 @@ function StoredUi({
     }),
     [sdk, threadId, messageId, reply],
   );
-  const data = useLoadedData({ threadId }, compiled.program);
+  // Files per reply: two replies can show the same stored UI.
+  const data = useLoadedData({ threadId }, compiled.program, `bb.genui.state:${id}@${messageId}`);
   const loadImage = useImageLoader({ threadId }, `bb.genui.state:${id}`);
-  const readText = useTextLoader({ threadId });
+  const readText = useTextLoader({ threadId }, `bb.genui.state:${id}@${messageId}`);
   const loadAudio = useAudioLoader({ threadId });
   const loadAsset = useAssetLoader({ threadId });
   const superseded = useSuperseded(threadId, messageId);

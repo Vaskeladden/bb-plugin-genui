@@ -51,63 +51,111 @@ function useLoaders(scope: FileScope): Loaders {
 }
 
 /**
- * Files already read in this page, by scope and request: a block BB's
+ * Files already read in this page, by block and request: a block BB's
  * timeline remounts as the user scrolls back renders with them at once,
- * instead of showing loading placeholders and growing under the reader. Failures are
- * not kept, so a file written later still loads; a reload reads afresh.
+ * instead of showing loading placeholders and growing under the reader.
+ * Per block, like IMAGES: a later reply that reads a file rewritten at the
+ * same path reads it afresh, while an old reply keeps what it showed.
+ * Failures are not kept, so a file written later still loads; a reload
+ * reads afresh.
  */
-const LOADED = new Map<string, LoadedData>();
-const MAX_LOADED = 200;
+const LOADED = new Map<string, { readonly loaded: LoadedData; readonly chars: number }>();
+const MAX_LOADED = 500;
+/** Characters of file content kept, about: each block keeps its own copy of a file. */
+const MAX_LOADED_CHARS = 64 * 1024 * 1024;
+let loadedChars = 0;
 
 function remember(key: string, loaded: LoadedData): void {
   if (!loaded.ok) return;
-  LOADED.delete(key);
-  LOADED.set(key, loaded);
-  if (LOADED.size > MAX_LOADED) LOADED.delete(LOADED.keys().next().value!);
+  forgetLoaded(key);
+  const chars = typeof loaded.value === "string" ? loaded.value.length : (JSON.stringify(loaded.value)?.length ?? 0);
+  LOADED.set(key, { loaded, chars });
+  loadedChars += chars;
+  while (LOADED.size > 1 && (LOADED.size > MAX_LOADED || loadedChars > MAX_LOADED_CHARS)) forgetLoaded(LOADED.keys().next().value!);
 }
 
-/** The spec's files keyed by `dataKey`; a request still in flight has no entry. */
-export function useLoadedData(scope: FileScope, program: Program | null): ReadonlyMap<string, LoadedData> {
+function forgetLoaded(key: string): void {
+  const entry = LOADED.get(key);
+  if (entry === undefined) return;
+  LOADED.delete(key);
+  loadedChars -= entry.chars;
+}
+
+function cachedLoad(key: string): LoadedData | undefined {
+  return LOADED.get(key)?.loaded;
+}
+
+/** Where a block's files and images are kept in this page: its thread (or the gallery) and the block's state key. */
+function blockKey(scope: FileScope, block: string | null): string {
+  return `${scope === "gallery" ? "gallery" : scope.threadId}|${block ?? ""}`;
+}
+
+/**
+ * The spec's files keyed by `dataKey`; a request still in flight has no
+ * entry. `block` is the block's state key (the gallery shares one), so the
+ * block reuses only the copies it read itself.
+ */
+export function useLoadedData(scope: FileScope, program: Program | null, block: string | null = null): ReadonlyMap<string, LoadedData> {
   const loaders = useLoaders(scope);
-  const scopeKey = scope === "gallery" ? "gallery" : scope.threadId;
+  const scopeKey = blockKey(scope, block);
   // Streaming recompiles the program often; refetch only when the requests change.
   const requestsKey = useMemo(() => (program === null ? "[]" : JSON.stringify(collectLoads(program))), [program]);
-  const [data, setData] = useState<ReadonlyMap<string, LoadedData>>(() => {
+  const requests = useMemo(() => JSON.parse(requestsKey) as DataRequest[], [requestsKey]);
+  // What this block read or failed to read, for the block it was read for:
+  // a hook kept for another block (BB reusing the row) starts over.
+  const [read, setRead] = useState<{ readonly block: string; readonly data: ReadonlyMap<string, LoadedData> }>(() => ({
+    block: scopeKey,
+    data: NO_FILES,
+  }));
+  const own = read.block === scopeKey ? read.data : NO_FILES;
+  // Plus the copies this block read before it was mounted again, also for
+  // requests that appear after mount (a stored directive's source arriving),
+  // so its first frame with them shows them.
+  const data = useMemo(() => {
     const found = new Map<string, LoadedData>();
-    for (const request of JSON.parse(requestsKey) as DataRequest[]) {
-      const hit = LOADED.get(`${scopeKey}|${dataKey(request)}`);
-      if (hit !== undefined) found.set(dataKey(request), hit);
+    for (const request of requests) {
+      const key = dataKey(request);
+      const hit = own.get(key) ?? cachedLoad(`${scopeKey}|${key}`);
+      if (hit !== undefined) found.set(key, hit);
     }
     return found;
-  });
+  }, [requests, own, scopeKey]);
 
   useEffect(() => {
-    const requests = JSON.parse(requestsKey) as DataRequest[];
-    const missing = requests.filter((request) => !data.has(dataKey(request)));
-    if (missing.length === 0) return;
+    const add = (key: string, loaded: LoadedData) =>
+      setRead((previous) => ({ block: scopeKey, data: new Map(previous.block === scopeKey ? previous.data : NO_FILES).set(key, loaded) }));
     let live = true;
-    for (const request of missing) {
+    for (const request of requests) {
       const key = dataKey(request);
+      if (own.has(key)) continue;
+      // Kept as this block's own, so the page cache dropping it later changes nothing.
+      const hit = data.get(key);
+      if (hit !== undefined) {
+        add(key, hit);
+        continue;
+      }
       loaders.data(request.path, request.raw).then(
         (loaded) => {
           remember(`${scopeKey}|${key}`, loaded);
-          if (live) setData((previous) => new Map(previous).set(key, loaded));
+          if (live) add(key, loaded);
         },
         (cause: unknown) => {
           const error = cause instanceof Error ? cause.message : String(cause);
-          if (live) setData((previous) => new Map(previous).set(key, { ok: false, error }));
+          if (live) add(key, { ok: false, error });
         },
       );
     }
     return () => {
       live = false;
     };
-    // `data` is read only to skip requests already loaded; re-running on each
-    // arrival would refetch the requests still in flight.
-  }, [loaders, requestsKey, scopeKey]);
+    // `own` and `data` are read only to skip requests already read; re-running
+    // on each arrival would refetch the requests still in flight.
+  }, [loaders, requests, scopeKey]);
 
   return data;
 }
+
+const NO_FILES: ReadonlyMap<string, LoadedData> = new Map();
 
 /**
  * Images already read in this page, by block and src, as the data URLs the
@@ -146,7 +194,7 @@ const imageSizes = persistedStore("bb.genui.image-sizes", 1000);
  */
 export function useImageLoader(scope: FileScope, block: string | null = null): ImageLoader {
   const loaders = useLoaders(scope);
-  const scopeKey = `${scope === "gallery" ? "gallery" : scope.threadId}|${block ?? ""}`;
+  const scopeKey = blockKey(scope, block);
   return useMemo(() => {
     const load = (src: string): Promise<ImageUrl> => {
       const key = `${scopeKey}|${src}`;
@@ -290,17 +338,17 @@ export function useAssetLoader(scope: FileScope): (src: string) => Promise<Asset
 /**
  * Reads text files (thread or gallery) for components that show code at a
  * location they found in their data (a stack frame, a finding). Shares the
- * page's cache of raw reads with Snippet; failures are not kept.
+ * block's cache of raw reads with its Snippets; failures are not kept.
  */
-export function useTextLoader(scope: FileScope): (path: string) => Promise<TextFile> {
+export function useTextLoader(scope: FileScope, block: string | null = null): (path: string) => Promise<TextFile> {
   const loaders = useLoaders(scope);
-  const scopeKey = scope === "gallery" ? "gallery" : scope.threadId;
+  const scopeKey = blockKey(scope, block);
   return useCallback(
     async (path: string): Promise<TextFile> => {
       const key = `${scopeKey}|${dataKey({ path, raw: true })}`;
       const read = (loaded: LoadedData): TextFile =>
         !loaded.ok ? loaded : typeof loaded.value === "string" ? { ok: true, text: loaded.value } : { ok: false, error: `${path} is not a text file` };
-      const cached = LOADED.get(key);
+      const cached = cachedLoad(key);
       if (cached !== undefined) return read(cached);
       try {
         const loaded = await loaders.data(path, true);
