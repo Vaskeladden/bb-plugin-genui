@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCopies, sessionLeftovers } from "./copies";
+import { PUT_AWAY_READ_MS } from "./usage";
 
 const COPY_SID = "2dfc6e6a-2cc5-460f-8289-7b4a8434dfb5";
 const SOURCE_SID = "6157bcc3-7828-44fd-9a29-f42e3e00259d";
@@ -199,8 +200,9 @@ describe("a copy's usage line", () => {
       types?.includes("thread/tokenUsage/updated") ? [...bbHas.reports].reverse() : [],
     );
     const thread = (providerId: string) => makeThreadResponse({ id: "thr_copy01", providerId });
+    /** A batch of events: bb then has the first `upTo` reports (NaN: leaves them as the test set them). */
     const arrive = (upTo: number, providerId = "codex") => {
-      bbHas.reports = reports.slice(0, upTo);
+      if (!Number.isNaN(upTo)) bbHas.reports = reports.slice(0, upTo);
       return host.harness.behavior.emitThreadEvent("experimental_thread.events", { thread: thread(providerId), sequence: upTo * 10 });
     };
     const idle = (providerId = "codex") => host.harness.behavior.emitThreadEvent("thread.idle", { thread: thread(providerId), lastAssistantText: "Done." });
@@ -264,9 +266,9 @@ describe("a copy's usage line", () => {
     bbHas.reports = reports.slice(2);
     await idle();
     const written = await line();
-    expect(written).toMatchObject({ usage: null, usage_error: "its first token usage report was not seen" });
+    expect(written).toMatchObject({ usage: null, usage_error: "first report not seen" });
     expect(written).not.toHaveProperty("input_tokens");
-    expect(warns).toContain("copy: could not read thr_copy01's token usage: its first token usage report was not seen");
+    expect(warns).toContain("copy: could not read thr_copy01's token usage: first report not seen");
     expect(deleted(host)).toBe(1);
   });
 
@@ -293,7 +295,7 @@ describe("a copy's usage line", () => {
     });
     await copies.run("thr_source", "update", "board");
     await idle();
-    expect(await line()).toMatchObject({ usage: null, usage_error: "HTTP 500", model: null, effort: null });
+    expect(await line()).toMatchObject({ usage: null, usage_error: "read_failed", model: null, effort: null });
     expect(deleted(host)).toBe(1);
   });
 
@@ -314,4 +316,82 @@ describe("a copy's usage line", () => {
     expect(await line()).toMatchObject({ role: "status", purpose: "status", input_tokens: 1_100 });
     expect(host.harness.sdk.callsTo("threads.archive")).toHaveLength(1);
   });
+
+  /** A usage read bb has not answered yet; `answer` lets every one so far through. */
+  function holdReads(host: ReturnType<typeof createFakePluginHost>) {
+    const held: Array<() => void> = [];
+    let reads = 0;
+    host.harness.sdk.stub("threads.events.list", ({ types }: { types?: string[] }) => {
+      if (!types?.includes("thread/tokenUsage/updated")) return Promise.resolve([]);
+      reads += 1;
+      return new Promise((resolve) => held.push(() => resolve([reports[0]])));
+    });
+    return { reads: () => reads, answer: () => held.splice(0).forEach((resolve) => resolve()) };
+  }
+
+  it("never holds up putting the copy away longer than its bound, also behind a read under way", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { host, copies, arrive, idle, line } = setup();
+      host.harness.sdk.stub("threads.defaultExecutionOptions", () => new Promise(() => {}));
+      await copies.run("thr_source", "update", "board");
+      holdReads(host);
+      void arrive(1);
+      const ended = idle();
+      await vi.advanceTimersByTimeAsync(PUT_AWAY_READ_MS - 1);
+      expect(deleted(host)).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(deleted(host)).toBe(1);
+      await ended;
+      vi.useRealTimers();
+      expect(await line()).toMatchObject({ usage: null, usage_error: "timeout", model: null, effort: null });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps one noting waiting however many events arrive, and leaves nothing noted of a copy put away", async () => {
+    const { host, copies, arrive, idle, line } = setup();
+    await copies.run("thr_source", "update", "board");
+    const held = holdReads(host);
+    const events = [arrive(1)];
+    await vi.waitFor(() => expect(held.reads()).toBe(1));
+    for (let i = 0; i < 20; i++) events.push(arrive(1));
+    held.answer();
+    await vi.waitFor(() => expect(held.reads()).toBe(2));
+    held.answer();
+    await Promise.all(events);
+    expect(held.reads()).toBe(2);
+    // A noting under way as the copy is put away stores nothing after it.
+    events.push(arrive(1));
+    await vi.waitFor(() => expect(held.reads()).toBe(3));
+    const ended = idle();
+    await vi.waitFor(() => expect(deleted(host)).toBe(1), { timeout: PUT_AWAY_READ_MS + 1_000 });
+    held.answer();
+    await Promise.all([ended, ...events]);
+    await line();
+    await vi.waitFor(async () => expect(await host.bb.storage.kv.list("copyUsage:")).toEqual([]));
+  });
+
+  it("gives no number when a full page of reports may have cut the first one off", async () => {
+    const { copies, bbHas, arrive, idle, line } = setup();
+    await copies.run("thr_source", "update", "board");
+    bbHas.reports = Array.from({ length: 100 }, (_, i) => usageEvent(i + 1, codexCounts(1_000 * (i + 2), 0, i + 1), codexCounts(1_000, 0, 1)));
+    await arrive(Number.NaN);
+    // bb prunes to the newest: it must not stand in for the first.
+    bbHas.reports = bbHas.reports.slice(-1);
+    await idle();
+    expect(await line()).toMatchObject({ usage: null, usage_error: "first report not seen" });
+  });
+
+  it("stays far below 4 KB, so its append is one piece", async () => {
+    const { host, copies, bbHas, idle, line } = setup();
+    host.harness.sdk.stub("threads.defaultExecutionOptions", async () => ({ model: "m".repeat(10_000), reasoningLevel: "e".repeat(10_000) }));
+    await copies.run("thr_source", "update", "board");
+    bbHas.reports = [usageEvent(5, claudeCounts(), claudeCounts())];
+    await idle("claude-code");
+    await line();
+    expect(readFileSync(log).byteLength).toBeLessThan(4096);
+  });
 });
+
