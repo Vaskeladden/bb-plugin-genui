@@ -130,7 +130,7 @@ function PlanRow({
         type="button"
         role="checkbox"
         aria-checked={checked}
-        aria-label={`Step ${index + 1}: ${step.title}`}
+        aria-label={words.stepLabel(index + 1, step.title)}
         disabled={frozen}
         onClick={onToggle}
         title={detail === null ? step.title : `${step.title} · ${detail}`}

@@ -40,6 +40,8 @@ export interface BallotText {
   readonly otherPlaceholder: string;
   readonly optional: string;
   readonly steps: string;
+  /** How a screen reader names a step of a Plan. */
+  readonly stepLabel: (number: number, title: string) => string;
   readonly doThis: string;
   readonly done: string;
   readonly notDone: string;
@@ -82,6 +84,7 @@ export const BALLOT_TEXT: Record<Lang, BallotText> = {
     otherPlaceholder: "Write your answer, or ask about it",
     optional: "Optional",
     steps: "Steps you accept",
+    stepLabel: (number, title) => `Step ${number}: ${title}`,
     doThis: "Do this",
     done: "done",
     notDone: "not done",
@@ -143,6 +146,7 @@ export const BALLOT_TEXT: Record<Lang, BallotText> = {
     otherPlaceholder: "Skriv svaret ditt, eller spør om noe",
     optional: "Valgfritt",
     steps: "Steg du godtar",
+    stepLabel: (number, title) => `Steg ${number}: ${title}`,
     doThis: "Gjør dette",
     done: "gjort",
     notDone: "ikke gjort",
