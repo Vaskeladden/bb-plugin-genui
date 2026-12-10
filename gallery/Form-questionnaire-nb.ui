@@ -1,0 +1,16 @@
+$who = "Bare den som bestilte"
+$notify = "Varsel i appen"
+$days = ["Lørdag"]
+Card("Før jeg bygger knappen for ny dag", [
+  Form([
+    Plan([
+      {title: "Legg til datovelger på bestillingen"},
+      {title: "Lagre ny dag og si fra til biblioteket"},
+      {title: "Send kalenderfil på e-post", detail: "et .ics-vedlegg", optional: true}
+    ]),
+    Radio($who, [{value: "Bare den som bestilte"}, {value: "Alle med lenken", detail: "lettere å dele, mindre trygt"}], label: "Hvem kan endre dagen?"),
+    Radio($notify, [{value: "Varsel i appen"}, {value: "Tekstmelding"}, {value: "E-post"}], label: "Hvordan skal de få beskjed?"),
+    Checklist($days, ["Lørdag", "Søndag", "Helligdager"], label: "Hvilke stengte dager kan likevel velges?"),
+    DoThis([{title: "Godkjenn tilgangsforespørselen", detail: "varer i en time", steps: [{run: "cloudctl approve grant-1234"}]}])
+  ], lang: "nb")
+])

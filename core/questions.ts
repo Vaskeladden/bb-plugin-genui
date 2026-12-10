@@ -2,8 +2,8 @@
 // in front of them until they answer (ui/OpenQuestions.tsx).
 import type { Expr, Program } from "./ast";
 
-/** Components whose pick or submit goes into the user's message as an answer. */
-const QUESTION_COMPONENTS: ReadonlySet<string> = new Set(["Form", "Plan", "Decision"]);
+/** Components whose picks are answers (core/ballot.ts). */
+const QUESTION_COMPONENTS: ReadonlySet<string> = new Set(["Form", "Plan", "Decision", "DoThis"]);
 
 /** A Button without an action is a choice: its label is the answer. */
 function isChoiceButton(call: Extract<Expr, { type: "call" }>): boolean {
@@ -42,8 +42,8 @@ function asks(expr: Expr): boolean {
 }
 
 /**
- * True when the program holds a Form, a Plan, a Decision or a Button without
- * an action, anywhere in what it renders or names. Inputs outside a Form
+ * True when the program holds a Form, a Plan, a Decision, DoThis tasks or a
+ * Button without an action, anywhere in what it renders or names. Inputs outside a Form
  * (a calculator's Slider) and FollowUps (suggestions) are not questions.
  */
 export function asksQuestion(program: Program): boolean {

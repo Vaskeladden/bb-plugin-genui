@@ -4,7 +4,7 @@ import type { UiNode } from "../../core/types";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { oncePerCause, RenderNode, RenderNodes } from "../render";
-import { CardActionsContext, CardDepthContext, InNextMoveContext } from "../runtime";
+import { CardDepthContext, InNextMoveContext } from "../runtime";
 import { finiteNumber, list, nodes, optionalText, text, type Props } from "../values";
 import { RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight, type Entrance } from "./motion";
 import { SourceLine } from "./source";
@@ -37,8 +37,6 @@ function CardTitle({ title, nested, small = false }: { title: string | null; nes
 export function Card({ props }: { props: Props }) {
   const depth = useContext(CardDepthContext);
   const inNextMove = useContext(InNextMoveContext);
-  // Your next move: the end of the title line, where a Plan puts its Go.
-  const [actions, setActions] = useState<HTMLElement | null>(null);
   const rise = useEntrance<HTMLElement>(FRAME);
   const { outer, inner } = useSmoothHeight<HTMLElement, HTMLDivElement>();
   const title = optionalText(props.title);
@@ -58,15 +56,8 @@ export function Card({ props }: { props: Props }) {
     return (
       <CardDepthContext value={depth + 1}>
         <section className="flex min-w-0 flex-col gap-1.5 text-sm text-foreground">
-          {title === null || title === "" ? null : (
-            <div className="flex min-w-0 items-center gap-2">
-              <div className="min-w-0 flex-1">
-                <CardTitle title={title} nested={false} small />
-              </div>
-              <div ref={setActions} className="flex shrink-0 items-center empty:hidden" />
-            </div>
-          )}
-          <CardActionsContext value={title === null || title === "" ? null : actions}>{children}</CardActionsContext>
+          <CardTitle title={title} nested={false} small />
+          {children}
         </section>
       </CardDepthContext>
     );

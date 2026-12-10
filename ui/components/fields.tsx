@@ -32,7 +32,8 @@ import {
   stepRange,
   stepperValue,
 } from "./fieldLogic";
-import { CAPTION, FIELD, FOCUS_RING, OPTION_CHIP, OPTION_LIST, OPTION_ROW, OPTION_TEXT } from "./inputs";
+import { CAPTION, FIELD, FOCUS_RING, OPTION_CHIP, OPTION_LIST, OPTION_ROW, OPTION_TEXT, useAsked } from "./inputs";
+import { ChoiceList, otherChoice, withoutOther, type Option } from "./questionnaire";
 import { RISE, useEntrance } from "./motion";
 
 /** A 16px stroke glyph in currentColor; host icon names are not guaranteed. */
@@ -183,6 +184,7 @@ const RADIO_KEYS: Readonly<Record<string, number>> = { ArrowDown: 1, ArrowRight:
 
 export function Radio({ props }: { props: Props }) {
   const { setValue } = useUiRuntime();
+  const asked = useAsked();
   const inNextMove = useContext(InNextMoveContext);
   const labelId = useId();
   const group = useRef<HTMLDivElement>(null);
@@ -191,6 +193,27 @@ export function Radio({ props }: { props: Props }) {
   const label = optionalText(props.label);
   const options = radioOptions(props.options);
   const selected = options.findIndex((option) => option.value === binding.value);
+  if (asked !== null) {
+    const question = `field:${binding.name}`;
+    const start = asked.initial[binding.name];
+    return (
+      <ChoiceList
+        label={label}
+        other={otherChoice(asked, question)}
+        options={options.map((option, index): Option => ({
+          key: String(index),
+          text: itemText(option.value),
+          detail: option.detail,
+          checked: index === selected,
+          recommended: option.value === start && start !== "" && start !== null,
+          onPick: () => {
+            setValue(binding.name, option.value);
+            asked.update((picks) => withoutOther(picks, question));
+          },
+        }))}
+      />
+    );
+  }
   // Roving focus: Tab lands on the selected option, else the first.
   const focusable = Math.max(0, selected);
   const onKeyDown = (event: KeyboardEvent) => {

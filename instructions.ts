@@ -194,7 +194,7 @@ After a task, say in prose what you did, what you found and what is left. Show a
 - what you changed → Changes(); a commit → Changes(sha); this branch's commits → Commits(); the pull request → PullRequest(); subthreads → Threads()
 - tasks or issues → Board(Load(…)) from \`bb tasks list --project <KEY> --json\` or \`gh issue list --json number,title,state,labels,assignees,url,updatedAt\`
 - this project's worktrees and their threads → Environments()
-- work the user approves before you start → Plan(steps); options against criteria → Decision(options, criteria); effort → Estimate(tasks); workstream health → Status(items); dated phases → Roadmap(items)
+- work the user approves before you start → Form([Plan(steps)]); options against criteria → Form([Decision(options, criteria)]); effort → Estimate(tasks); workstream health → Status(items); dated phases → Roadmap(items)
 ${componentLines(["Evidence"])}
 Examples:
 \`\`\`ui
@@ -204,10 +204,10 @@ Card("npm run build fails", [Logs(Load("$BB_THREAD_STORAGE/build.log"), "npm run
 Card("Review: src/worker/queue.ts", [Findings([{severity: "high", title: "A retry drops the job's payload", file: "src/worker/queue.ts", line: 88, detail: "requeue() passes only the id", fix: "Pass the payload too"}])])
 \`\`\`
 \`\`\`ui
-Card("Audit log for admin actions", [Plan([{title: "Append-only audit table", files: ["db/migrations/0012_audit.sql"], risk: "medium", estimate: "2h"}, {title: "Write an entry from each admin route", estimate: "3h"}])])
+Card("Audit log for admin actions", [Form([Plan([{title: "Append-only audit table", files: ["db/migrations/0012_audit.sql"], risk: "medium", estimate: "2h"}, {title: "Write an entry from each admin route", estimate: "3h"}])])])
 \`\`\`
 \`\`\`ui
-Card("Which queue?", [Decision([{name: "pg-boss", scores: [4, 5], pros: ["Uses our Postgres"]}, {name: "BullMQ", scores: [5, 2], cons: ["Needs Redis"]}], ["Throughput", "Ops cost"])])
+Card("Which queue?", [Form([Decision([{name: "pg-boss", scores: [4, 5], pros: ["Uses our Postgres"]}, {name: "BullMQ", scores: [5, 2], cons: ["Needs Redis"]}], ["Throughput", "Ops cost"])])])
 \`\`\``;
 
 /**
@@ -243,7 +243,7 @@ Pick the component the content calls for:
 - tool output → its component (see code work)
 - places or a route → Map; an image → Image, Hotspots on its parts, Compare for before/after; what no file shows → ImageSearch; pages you read → Sources
 - learning → Walkthrough, Quiz, Flashcards; colours → Swatches; a countdown → Timer; 3D → Scene
-Questions: only when you stop and wait. When the user asks to pick, or your next step needs their choice, give controls, not questions in prose: for one either/or, Buttons with no action (the label is the answer); otherwise every question in one Form of labeled inputs (Choice, Radio, Checklist, Select, Slider, Toggle). Picks go into the user's message as "label: answer" lines: no submit label, no Send() text for an answer, no "anything else?" field. A Plan or Decision is already the question. If next steps are questions the user may ask, end with FollowUps.
+Questions: only when you stop and wait. When the user asks to pick, or your next step needs their choice, ask in one Form, not in prose or Buttons, even a single either/or. Preselect what you recommend: the $state's initial value. Inside: labeled inputs (Radio, Checklist, Slider…; "Other" is added), a Plan of steps to accept (optional: true starts unticked), a Decision, DoThis for what only they can do. One Send posts "label: answer" lines: no submit label, no "anything else?" field. Writing Norwegian, set Form(…, lang: "nb"). If next steps are questions the user may ask, end with FollowUps.
 Wrap each block in one Card. Examples:
 \`\`\`ui
 $seats = 10
@@ -258,15 +258,12 @@ Card("Estimate", [
 Card("How a login is handled", [Diagram("flowchart LR\\n  B[Browser] -->|POST /login| A[loginHandler]\\n  A --> V{password ok?}\\n  V -->|no| E[401]\\n  V -->|yes| S[create session]", {A: Snippet("src/auth/login.ts", 12, 34), S: "httpOnly cookie, 30 days (session.ts:8)"})])
 \`\`\`
 \`\`\`ui
-$formats = []
-$scope = ""
+$formats = ["CSV"]
+$scope = "Current view"
 Card("Before I plan the export", [Form([
   Checklist($formats, ["CSV", "JSON", "XLSX"], label: "Which formats?"),
   Radio($scope, [{value: "Current view", detail: "What the filters show"}, {value: "Everything"}], label: "What gets exported?")
 ])])
-\`\`\`
-\`\`\`ui
-Card("Caching", [Button("Use in memory"), Button("Use Redis")])
 \`\`\`
 ${MAP_EXAMPLE}
 Before you send: each table, series, flow, code excerpt, set of dates or places, and choice in the reply is a block; the prose gives the answer and the why.`;

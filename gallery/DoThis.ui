@@ -1,0 +1,11 @@
+Card("Before the release", [
+  Form([
+    DoThis([
+      {title: "Approve the access request", detail: "lasts one hour", steps: [
+        "Open the access page of your cloud console.",
+        {run: "cloudctl approve grant-1234 --reason deploy", text: "Or approve it from a terminal:"}
+      ]},
+      {title: "Approve the pull request as an admin", steps: ["Open the pull request and press **Approve**."]}
+    ])
+  ])
+])

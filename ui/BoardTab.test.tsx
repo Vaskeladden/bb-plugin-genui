@@ -43,6 +43,7 @@ const bb = vi.hoisted(() => {
   };
   const visibility = new Set<() => void>();
   return {
+    send: vi.fn(async (_input: unknown) => ({})),
     state,
     handlers,
     publish: (payload: unknown) => handlers.forEach((handler) => handler(payload)),
@@ -84,7 +85,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
   return {
     ...(await importOriginal<typeof PluginSdkApp>()),
     useComposers: () => bb.state.composers,
-    useSdk: () => ({ threads: { get: async () => ({ createdAt: bb.state.createdAt }) } }),
+    useSdk: () => ({ threads: { get: async () => ({ createdAt: bb.state.createdAt }), send: bb.send } }),
     experimental_useAppPanel: () => bb.panel,
     useBbNavigate: () => ({}),
     useRpc: () => bb.rpc,
@@ -572,7 +573,7 @@ describe("going on with the work from the board", () => {
     const composer = fakeComposer(THREAD);
     bb.state.composers = [composer];
     bb.state.versions = [version("a", "a", "Launch", 1_000)];
-    bb.state.contents = { a: ["What next?", "", "```ui", 'Card("Next", [Button("Ship it"), Button("Wait")])', "```"].join("\n") };
+    bb.state.contents = { a: ["What next?", "", "```ui", 'Card("Next", [Button("Ship it", Send("Ship it")), Button("Wait", Send("Wait"))])', "```"].join("\n") };
     await renderTab();
     // Nothing picked: no bar.
     expect(container.querySelector("footer")).toBeNull();
@@ -605,7 +606,7 @@ describe("going on with the work from the board", () => {
     bb.state.composers = [composer];
     // Its own version ids: the thread's answer sheet outlives a test, and the one above sent from version «a».
     bb.state.versions = [version("old", "old", "Launch", 1_000), version("new", "old", "Launch", 2_000)];
-    const ask = ["What next?", "", "```ui", 'Card("Next", [Button("Ship it"), Button("Wait")])', "```"].join("\n");
+    const ask = ["What next?", "", "```ui", 'Card("Next", [Button("Ship it", Send("Ship it")), Button("Wait", Send("Wait"))])', "```"].join("\n");
     bb.state.contents = { old: ask, new: ask };
     await renderTab();
     const select = container.querySelector("select");
@@ -617,6 +618,21 @@ describe("going on with the work from the board", () => {
     await act(async () => button("Wait")?.click());
     await settle();
     expect(composer.draft.text).toMatch(/^From the status board «Launch», version 1 of .+, not the newest \(version 2 is\) \(`bb genui board --version old` prints it\):\nWait$/);
+  });
+
+  it("answers a question on the board with its own Send, saying which version was asked", async () => {
+    const composer = fakeComposer(THREAD);
+    bb.state.composers = [composer];
+    bb.state.versions = [version("asked", "asked", "Launch", 1_000)];
+    bb.state.contents = { asked: ["What next?", "", "```ui", 'Card("Next", [Button("Ship it"), Button("Wait")])', "```"].join("\n") };
+    await renderTab();
+    const wait = () => [...container.querySelectorAll<HTMLElement>('[role="radio"]')].find((option) => option.textContent === "Wait");
+    await act(async () => wait()?.click());
+    await act(async () => button("Send")?.click());
+    await settle();
+    expect(bb.send).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(bb.send.mock.calls[0])).toMatch(/From the status board «Launch», version 1 of [^\\]+:\\nNext: Wait/);
+    expect(composer.draft.text).toBe("");
   });
 });
 

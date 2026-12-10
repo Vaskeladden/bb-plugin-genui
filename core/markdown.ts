@@ -134,6 +134,7 @@ import {
 import { readScene, type Shape } from "./scene";
 import { sameCaption, sourceCaption, sourceFileLabel, type SourceCaption } from "./source";
 import type { UiNode, Value } from "./types";
+import { readTasks } from "./tasks";
 
 const TONE_DOTS: Record<string, string> = { good: "🟢", warn: "🟠", bad: "🔴", info: "🔵", neutral: "⚪" };
 const STEP_MARKERS: Record<string, string> = { done: "✅ ", current: "▶️ ", blocked: "⛔ " };
@@ -159,6 +160,25 @@ function hasKind<K extends "node" | "action" | "binding">(
 
 function list(value: Value | undefined): readonly Value[] {
   return Array.isArray(value) ? value : [];
+}
+
+/** Each task a checkbox item, its steps under it: markdown text, and commands as code blocks. */
+function doThisMarkdown(value: Value | undefined): string {
+  return readTasks(value)
+    .map((task) => {
+      const detail = task.detail === null ? "" : ` · ${task.detail}`;
+      const steps = task.steps.map((step) => {
+        const text = step.text === null ? [] : [step.text];
+        const run = step.run === null ? [] : ["```", ...step.run.split("\n"), "```"];
+        return [...text, ...run].join("\n");
+      });
+      const body = steps.map((step, index) => {
+        const marker = `${index + 1}. `;
+        return `  ${marker}${step.split("\n").join(`\n  ${" ".repeat(marker.length)}`)}`;
+      });
+      return [`- [ ] ${task.title}${detail}`, ...body].join("\n");
+    })
+    .join("\n");
 }
 
 function children(value: Value | undefined): UiNode[] {
@@ -906,6 +926,8 @@ function blockBody(node: UiNode): string {
       return testsMarkdown(props.results, inline(props.title));
     case "Json":
       return jsonMarkdown(props.value ?? null, inline(props.label));
+    case "DoThis":
+      return doThisMarkdown(props.tasks);
     case "Plan":
       return planMarkdown(props.steps);
     case "Decision":

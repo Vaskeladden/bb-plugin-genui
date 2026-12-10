@@ -1,13 +1,17 @@
 // Renders a compiled spec and re-evaluates it locally on every state change
 // (no model round trip). Shared by fenced ```ui blocks and stored ::ui UIs;
 // each caller supplies where answers go and how file links reach its thread.
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { collectLoads, dataKey, evaluate, imageSearches, initialState, toMarkdownWithImages, wikiPhotos, type LoadedData, type Program } from "../core";
 import { answersText } from "../core/answers";
+import { ballotLang, collectBallot } from "../core/ballot";
+import { ballotText } from "../core/ballotText";
+import { asksQuestion } from "../core/questions";
 import type { Action, Diagnostic, Value } from "../core/types";
-import { GALLERY_SHEET, sheetFor, useBlockAnswers, type Selection } from "./answerSheet";
+import { GALLERY_SHEET, sheetFor, useBlockAnswers, type Selection, type SentAnswer, type SheetEntry } from "./answerSheet";
+import { BallotContext, register, SendOutsideContext, useBlockBallot, useBallotGroup, type BallotApi } from "./ballot";
 import {
   DiagnosticList,
   exampleTitle,
@@ -19,7 +23,8 @@ import {
 } from "./FrameFooter";
 import { RenderNodes } from "./render";
 import { useReservedHeight } from "./reservedHeight";
-import { AnswersContext, InNextMoveContext, NextMoveCollectsContext, UiRuntimeContext, type Answers, type UiRuntime } from "./runtime";
+import { AnswersContext, InNextMoveContext, SuggestionAnswersContext, UiRuntimeContext, type Answers, type UiRuntime } from "./runtime";
+import { BallotSend } from "./components/questionnaire";
 import { openableLink } from "./components/action-logic";
 import { HintProvider } from "./components/inputs";
 import { EntranceContext, newStreamCadence, trackStream, useMotionScope } from "./components/motion";
@@ -178,6 +183,16 @@ export function LiveUi({
     };
   }, []);
 
+  // A block that asks keeps its picks until its Send (ui/ballot.ts).
+  const asking = useMemo(() => asksQuestion(program), [program]);
+  const persist = blockKey !== null;
+  const own = useBlockBallot(stateKey, persist);
+  const sheet = target.kind === "thread" ? sheetFor(target.threadId) : GALLERY_SHEET;
+  // A block answered before it had a Send of its own stays answered.
+  const earlier = useBlockAnswers(sheet, stateKey).sent;
+  const sent = !asking ? null : (own.sent ?? earlier?.map((answer) => answer.text).join("\n") ?? null);
+  const locked = asking && (superseded === true || sent !== null);
+
   const runtime = useMemo<UiRuntime>(
     () => ({
       setValue,
@@ -187,7 +202,7 @@ export function LiveUi({
       readText,
       loadAudio,
       loadAsset,
-      superseded: superseded === true,
+      superseded: superseded === true || locked,
       threadId,
       blockKey,
       async run(actions) {
@@ -198,7 +213,7 @@ export function LiveUi({
         }
       },
     }),
-    [setValue, openFile, loadImage, holdHeight, readText, loadAudio, loadAsset, superseded, threadId, blockKey, runAction],
+    [setValue, openFile, loadImage, holdHeight, readText, loadAudio, loadAsset, superseded, locked, threadId, blockKey, runAction],
   );
 
   const blockRoot = useRef<HTMLDivElement | null>(null);
@@ -209,9 +224,39 @@ export function LiveUi({
     );
     return placed === -1 ? UNPLACED : placed;
   }, []);
-  const answers = useBlockAnswerTarget(target, stateKey, superseded === true, place);
+  const composed = useBlockAnswerTarget(target, stateKey, superseded === true, place);
 
   const { roots, diagnostics } = useMemo(() => evaluate(program, state, data), [program, state, data]);
+  const lang = useMemo(() => ballotLang(roots), [roots]);
+  const words = ballotText(lang);
+  const ballot = useMemo<BallotApi | null>(
+    () => (asking ? { picks: own.picks, update: own.update, locked, words, initial } : null),
+    [asking, own.picks, own.update, locked, words, initial],
+  );
+  const answers = useMemo<Answers>(() => (ballot === null ? composed : ballotAnswers(ballot, sent !== null)), [ballot, composed, sent]);
+
+  // This block's part of the reply's Send.
+  const group = target.kind === "thread" ? `${target.threadId}\n${target.messageId}` : `gallery\n${stateKey}`;
+  const fence = target.kind === "thread" ? target.fence : 0;
+  const send = target.kind === "thread" ? target.send : null;
+  const origin = target.kind === "thread" ? (target.origin ?? null) : null;
+  const collected = asking ? JSON.stringify(collectBallot(roots, own.picks, initial, lang)) : null;
+  const [mount] = useState(() => Symbol());
+  useLayoutEffect(() => {
+    if (collected === null) return;
+    return register(group, mount, {
+      block: stateKey,
+      fence,
+      ballot: JSON.parse(collected),
+      words,
+      streaming,
+      superseded: superseded === true,
+      sent,
+      persist,
+      origin,
+      send,
+    });
+  }, [group, mount, collected, stateKey, fence, words, streaming, superseded, sent, persist, origin, send]);
   // Memoized elements let React skip the tree when only a parent re-renders.
   const tree = useMemo(() => <RenderNodes nodes={roots} isolate />, [roots]);
   // Built only when the user copies: the block as it reads now, with the photos
@@ -249,9 +294,11 @@ export function LiveUi({
     trackStream(entrance.stream, streaming, performance.now());
   }
 
-  const preview = answers.target === "gallery" ? answersText([...answers.staged.values()]) : null;
+  const preview = composed.target === "gallery" ? answersText([...composed.staged.values()]) : null;
   return (
     <UiRuntimeContext value={runtime}>
+      <BallotContext value={ballot}>
+      <SuggestionAnswersContext value={asking ? composed : null}>
       <AnswersContext value={answers}>
         <EntranceContext value={entrance}>
           <HintProvider>
@@ -260,6 +307,7 @@ export function LiveUi({
               <div ref={blockRoot} style={minHeight === undefined ? undefined : { minHeight }}>
                 <div ref={content} className="flex flex-col gap-3">
                   {tree}
+                  {asking ? <ReplySend group={group} block={stateKey} /> : null}
                 </div>
               </div>
               {preview === null ? null : <AnswersPreview text={preview} />}
@@ -267,15 +315,47 @@ export function LiveUi({
           </HintProvider>
         </EntranceContext>
       </AnswersContext>
+      </SuggestionAnswersContext>
+      </BallotContext>
     </UiRuntimeContext>
   );
 }
 
+/** The reply's one Send, drawn under the last of its asking blocks; Your next move draws its own. */
+function ReplySend({ group, block }: { group: string; block: string }) {
+  const outside = useContext(SendOutsideContext);
+  const last = useBallotGroup(group).at(-1)?.block;
+  return outside || last !== block ? null : <BallotSend group={group} />;
+}
+
 /**
- * A block's questions on its thread's answer sheet (ui/answerSheet.ts),
- * for ```ui blocks and apps alike: a pick is staged into the composer's
- * draft, sent at once when it is Your next move's only question or the
- * thread has no composer on screen, and shown as a preview in the gallery. `position` places a question within
+ * The answers of a block that asks, for the components that pick through
+ * `stage` (a List's rows, Findings, Pipeline, Dependencies): the picks stay in
+ * the block, and go with its Send.
+ */
+function ballotAnswers(ballot: BallotApi, sent: boolean): Answers {
+  const picks = Object.entries(ballot.picks.choices);
+  const staged = new Map(picks.map(([question, pick]) => [question, { question, text: pick.text, selection: pick.selection } as SheetEntry]));
+  return {
+    target: "ballot",
+    staged,
+    sent: sent ? picks.map(([question, pick]): SentAnswer => ({ question, text: pick.text })) : null,
+    async stage(question, answer) {
+      ballot.update((current) => {
+        const choices = { ...current.choices };
+        if (answer === null) delete choices[question];
+        else choices[question] = { text: answer.text, selection: answer.selection === false ? true : answer.selection };
+        return { ...current, choices };
+      });
+    },
+  };
+}
+
+/**
+ * A block's suggestions on its thread's answer sheet (ui/answerSheet.ts), for
+ * blocks that ask nothing, FollowUps and apps: a pick is staged into the
+ * composer's draft, sent at once when the thread has no composer on screen,
+ * and shown as a preview in the gallery. `position` places a question within
  * its block.
  */
 export function useBlockAnswerTarget(
@@ -286,12 +366,7 @@ export function useBlockAnswerTarget(
 ): Answers {
   const sheet = target.kind === "thread" ? sheetFor(target.threadId) : GALLERY_SHEET;
   const block = useBlockAnswers(sheet, stateKey);
-  // Your next move answers its one question in one tap: the pick is the user's message.
-  // With several there, each is staged like a reply's, and the box sends them together.
-  const inNextMove = useContext(InNextMoveContext);
-  const collects = useContext(NextMoveCollectsContext);
-  const oneTap = inNextMove && !collects;
-  const mode: Answers["target"] = target.kind === "gallery" ? "gallery" : block.composer && !oneTap ? "composer" : "direct";
+  const mode: Answers["target"] = target.kind === "gallery" ? "gallery" : block.composer ? "composer" : "direct";
   // A later user message after a draft emptied with this block's answers in it: they were sent.
   useEffect(() => {
     if (superseded) sheet.supersede(stateKey);

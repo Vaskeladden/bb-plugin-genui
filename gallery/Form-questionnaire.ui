@@ -1,0 +1,16 @@
+$who = "Only the person who booked"
+$notify = "Push in the app"
+$days = ["Saturday"]
+Card("Before I build the reschedule button", [
+  Form([
+    Plan([
+      {title: "Add a date picker to the booking page"},
+      {title: "Save the new date and tell the library"},
+      {title: "Email a calendar file", detail: "an .ics attachment", optional: true}
+    ]),
+    Radio($who, [{value: "Only the person who booked"}, {value: "Anyone with the link", detail: "easier to share, less safe"}], label: "Who can change the day?"),
+    Radio($notify, [{value: "Push in the app"}, {value: "Text message"}, {value: "Email"}], label: "How should they be told?"),
+    Checklist($days, ["Saturday", "Sunday", "Holidays"], label: "Which closed days can be picked anyway?"),
+    DoThis([{title: "Approve the access request", detail: "lasts one hour", steps: [{run: "cloudctl approve grant-1234"}]}])
+  ])
+])

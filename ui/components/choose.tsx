@@ -11,19 +11,20 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import type { Scalar } from "../../core/types";
+import type { Scalar, Value } from "../../core/types";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { resolveIconName } from "../icons";
 import { RenderNode } from "../render";
-import { CardDepthContext, NodeKeyContext, sentFor, useAnswers, useUiRuntime } from "../runtime";
+import { CardDepthContext, NodeKeyContext, sentFor, useSuggestionAnswers, useUiRuntime } from "../runtime";
 import { isBinding, list, nodes, optionalText, type Props } from "../values";
 import { actionIntent, sendEffect, type SendEffect } from "./action-logic";
 import { cardOptions, followUpPrompts, sameColor, swatchColors, togglePick, type CardOption } from "./choose-logic";
 import { CheckMark, ErrorLine } from "./display";
-import { ActionHint, CAPTION, InMessageLine, SentLine, useClosedChoices } from "./inputs";
+import { ActionHint, CAPTION, InMessageLine, SentLine, useAsked, useClosedChoices } from "./inputs";
 import { useImageUrl, type ImageState } from "./media";
 import { reducedMotion, RISE, useEntrance } from "./motion";
+import { OtherRow, otherChoice, RecommendedPill, withoutOther } from "./questionnaire";
 import { ExpandButton, useGroupPicture, ViewerGroup } from "./viewer";
 
 /** Selectable tiles get an offset ring, so focus never reads as selection. */
@@ -116,6 +117,7 @@ function OptionCard({
   multiple,
   tabIndex,
   onSelect,
+  badge = null,
 }: {
   option: CardOption;
   order: number;
@@ -123,6 +125,8 @@ function OptionCard({
   multiple: boolean;
   tabIndex: number;
   onSelect: () => void;
+  /** The "Recommended" pill, in a questionnaire. */
+  badge?: string | null;
 }) {
   const rise = useEntrance<HTMLDivElement>(RISE);
   const icon = option.icon === null ? null : resolveIconName(option.icon);
@@ -156,7 +160,10 @@ function OptionCard({
             </span>
           )}
           <span className={cn("flex min-w-0 flex-1 flex-col gap-0.5", icon !== null && "self-center")}>
-            <span className="text-sm font-medium leading-5 text-foreground [overflow-wrap:anywhere]">{option.title}</span>
+            <span className="text-sm font-medium leading-5 text-foreground [overflow-wrap:anywhere]">
+              {option.title}
+              {badge === null ? null : <RecommendedPill>{badge}</RecommendedPill>}
+            </span>
             {option.detail === null ? null : (
               <span className="text-xs leading-4 text-muted-foreground [overflow-wrap:anywhere]">{option.detail}</span>
             )}
@@ -179,6 +186,7 @@ function OptionCard({
  */
 export function OptionCards({ props }: { props: Props }) {
   const { setValue } = useUiRuntime();
+  const asked = useAsked();
   const labelId = useId();
   const binding = props.value;
   const options = cardOptions(props.options) ?? [];
@@ -186,13 +194,24 @@ export function OptionCards({ props }: { props: Props }) {
   const multiple = isBinding(binding) && Array.isArray(binding.value);
   const picked = isBinding(binding) ? (multiple ? list(binding.value) : [binding.value]) : [];
   const { group, onKeyDown } = useRovingRadios((index) => {
-    if (isBinding(binding) && !multiple) setValue(binding.name, values[index] ?? null);
+    if (isBinding(binding) && !multiple) {
+      setValue(binding.name, values[index] ?? null);
+      asked?.update((picks) => withoutOther(picks, `field:${binding.name}`));
+    }
   });
   if (!isBinding(binding)) return <ErrorLine message="OptionCards needs a $state binding" />;
   if (!Array.isArray(props.options)) return <ErrorLine message="OptionCards options must be a list" />;
   if (options.length === 0) return null;
   const label = optionalText(props.label);
-  const selected = multiple ? -1 : values.findIndex((value) => value === binding.value);
+  const question = `field:${binding.name}`;
+  const other = asked === null || multiple ? null : otherChoice(asked, question);
+  const start = asked?.initial[binding.name];
+  const recommended = (value: Scalar) => (multiple ? list(start).includes(value) : value === start && start !== "" && start !== null);
+  const selected = multiple || other?.value != null ? -1 : values.findIndex((value) => value === binding.value);
+  const pick = (value: Value) => {
+    setValue(binding.name, value);
+    asked?.update((picks) => withoutOther(picks, question));
+  };
   const pictured = options.some((option) => option.image !== null);
   const grid: CSSProperties = {
     gridTemplateColumns: pictured
@@ -226,11 +245,17 @@ export function OptionCards({ props }: { props: Props }) {
               multiple={multiple}
               // Roving focus for radios: Tab lands on the selected option, else the first.
               tabIndex={multiple || index === Math.max(0, selected) ? 0 : -1}
-              onSelect={() => setValue(binding.name, multiple ? togglePick(picked, option.value, values) : option.value)}
+              badge={asked !== null && recommended(option.value) ? asked.words.recommendedPill : null}
+              onSelect={() => pick(multiple ? togglePick(picked, option.value, values) : option.value)}
             />
           ))}
         </div>
       </ViewerGroup>
+      {other === null ? null : (
+        <div className="-mx-1.5 flex min-w-0 flex-col">
+          <OtherRow other={other} />
+        </div>
+      )}
     </div>
   );
 }
@@ -389,7 +414,7 @@ function SwatchChip({
  * (leaving a "sent" line) or once the thread moved on.
  */
 export function FollowUps({ props }: { props: Props }) {
-  const { staged, sent, target, stage } = useAnswers();
+  const { staged, sent, target, stage } = useSuggestionAnswers();
   const question = useContext(NodeKeyContext);
   const { closed, gone } = useClosedChoices(question);
   const prompts = followUpPrompts(props.prompts);

@@ -41,7 +41,7 @@ import { boardOrigin, boardSegments, boardSignal, kindOf, lastUltrastatus, versi
 import { relativeTime } from "../core/project";
 import type { rpcContract } from "../server";
 import { Fence, useThreadActions } from "./Fence";
-import { flushAnswers, sheetFor } from "./answerSheet";
+import { sheetFor } from "./answerSheet";
 import { ThreadCard } from "./ThreadCard";
 import { useMotionScope } from "./components/motion";
 import { ProgressBars } from "./ProgressBars";
@@ -496,8 +496,6 @@ function BoardAnswers({ threadId }: { threadId: string }): ReactElement | null {
   // BB before `submit` on a composer: the answers are still in the field, sent from there.
   const canSend = typeof composer.submit === "function";
   const send = (): void => {
-    // A Form field still waiting out its typing pause is written first.
-    flushAnswers();
     setSending(true);
     setFailure(null);
     composer.submit({ experimental_data: { source: "genui.board" } }).then(

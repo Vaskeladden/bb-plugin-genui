@@ -18,6 +18,7 @@ import { Decision, Estimate, Plan } from "./components/decisions";
 import { Callout, Icon, KeyValue, Timeline, Tree } from "./components/content";
 import { Badge, ErrorLine, File, LoadingPlaceholder, Metric, Progress, Steps, Text } from "./components/display";
 import { Dependencies } from "./components/Dependencies";
+import { DoThis } from "./components/DoThis";
 import { EditableTable } from "./components/EditableTable";
 import { Findings } from "./components/Findings";
 import { Coverage } from "./components/Coverage";
@@ -58,6 +59,7 @@ const KEYED: Partial<Record<ComponentName, true>> = {
   Form: true,
   Plan: true,
   Decision: true,
+  DoThis: true,
   FollowUps: true,
   List: true,
   Findings: true,
@@ -110,6 +112,7 @@ const RENDERERS = {
   Rating,
   Button,
   Form,
+  DoThis,
   Timer,
   Quiz,
   Flashcards,

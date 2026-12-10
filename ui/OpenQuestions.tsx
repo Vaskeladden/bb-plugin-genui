@@ -1,25 +1,21 @@
 // "Your next move": the newest question a thread's agent asked that the user
-// has not answered, kept above the message field. A reply's Form, Buttons,
-// Plan or Decision shows here as the same block: one identity (message,
-// fence, state key) with the copy in the reply, so a pick made here is staged
-// in the same answers block. While the box shows a block, the reply's copy
-// folds to a line pointing here (ui/nextMove.ts), so it is answered in one
-// place, wherever the reply has scrolled to. A CI result, a run result or
-// another thread's message after the question leaves it open here.
+// has not answered, kept above the message field. A reply's questionnaire
+// shows here as the same block: one identity (message, fence, state key) with
+// the copy in the reply, so a pick made here is the same pick. While the box
+// shows a block, the reply's copy folds to a line pointing here
+// (ui/nextMove.ts), so it is answered in one place, wherever the reply has
+// scrolled to. A CI result, a run result or another thread's message after the
+// question leaves it open here.
 //
-// One question sends when the user picks. With several, each pick is staged
-// in the message like a reply's, and the box's Send sends them all at once:
-// a send closes every question of the reply, so one sent alone would lose
-// the others.
+// One Send under the box answers every block of the reply at once
+// (ui/components/questionnaire.tsx).
 //
 // While the agent's turn runs, only questions from earlier turns show: the
 // running turn's text is still being written. A Status or Ultrastatus report
 // a background copy wrote (copies.ts) asks here too, until the thread's own
 // agent replies; its answer says which report it answers.
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactElement, type RefObject } from "react";
-import { toast } from "sonner";
-import { useComposer, useRealtime, useRpc, useSdk, type PluginBrowserBbSdk as Sdk, type PluginComposerApi } from "@get-bb/plugin-sdk/app";
-import { Button as BaseButton } from "@/components/ui/button";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactElement, type RefObject } from "react";
+import { useComposer, useRealtime, useRpc, useSdk, type PluginBrowserBbSdk as Sdk } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@/components/ui/icon";
 import { compile } from "../core";
 import { boardSegments } from "../core/board";
@@ -28,9 +24,9 @@ import { BOARD_COPY_CHANNEL } from "../board-channel";
 import type { CopyReport } from "../copies";
 import type { rpcContract } from "../server";
 import { Fence, useThreadActions } from "./Fence";
-import { flushAnswers, sheetFor } from "./answerSheet";
-import { InNextMoveContext, NextMoveCollectsContext } from "./runtime";
-import { ActionGlyph } from "./components/inputs";
+import { SendOutsideContext } from "./ballot";
+import { InNextMoveContext } from "./runtime";
+import { BallotSend } from "./components/questionnaire";
 import { nextMoveKey, showInNextMove } from "./nextMove";
 import { openFromNothing } from "./components/motion";
 import type { OpenReplies } from "./supersession";
@@ -220,73 +216,7 @@ function useQuestionInView(blocks: readonly QuestionBlock[], folded: boolean): R
   return scroller;
 }
 
-/**
- * How many questions the box shows: the distinct questions its controls
- * answer (a run of Buttons, a Form, a Plan, a Decision, a finding). Read
- * from the screen before paint, so a pick never meets the wrong mode.
- */
-function useQuestionCount(scroller: RefObject<HTMLDivElement | null>, blocks: readonly QuestionBlock[], folded: boolean): number {
-  const [count, setCount] = useState(0);
-  useLayoutEffect(() => {
-    const node = scroller.current;
-    if (node === null) {
-      setCount(0);
-      return;
-    }
-    const read = (): void => setCount(new Set([...node.querySelectorAll("[data-genui-question]")].map((element) => element.getAttribute("data-genui-question"))).size);
-    read();
-    const observer = new MutationObserver(read);
-    observer.observe(node, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-genui-question"] });
-    return () => observer.disconnect();
-  }, [scroller, blocks, folded]);
-  return count;
-}
-
 const stateKeyOf = (block: QuestionBlock): string => `bb.genui.state:${block.messageId}#ui#${block.index}`;
-
-/** How many answers the box's blocks have staged in the message. */
-function useStagedCount(threadId: string, blocks: readonly QuestionBlock[]): number {
-  const sheet = sheetFor(threadId);
-  const keys = blocks.map(stateKeyOf);
-  return useSyncExternalStore(sheet.subscribe, () => keys.reduce((total, key) => total + sheet.snapshot(key).staged.size, 0));
-}
-
-/**
- * Sends the message with every answer staged in it, through the composer's
- * own send (what Enter does), so what the user typed beside them goes too.
- */
-function SendAll({ composer, staged, questions }: { composer: PluginComposerApi; staged: number; questions: number }): ReactElement {
-  const [sending, setSending] = useState(false);
-  const send = async (): Promise<void> => {
-    setSending(true);
-    flushAnswers();
-    try {
-      await composer.submit();
-    } catch (cause) {
-      toast.error(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setSending(false);
-    }
-  };
-  return (
-    <div data-genui-send-all="" className="flex min-w-0 items-center gap-2 border-t border-border px-3 py-1.5">
-      <span aria-live="polite" className="min-w-0 flex-1 text-[11px] leading-4 text-muted-foreground">
-        {staged === 0 ? "Nothing picked yet" : `${Math.min(staged, questions)} of ${questions} answered`}
-      </span>
-      <BaseButton
-        type="button"
-        size="sm"
-        disabled={sending || staged === 0}
-        aria-busy={sending || undefined}
-        onClick={() => void send()}
-        className="h-7 w-fit gap-1.5 px-3 text-xs font-semibold"
-      >
-        Send
-        <ActionGlyph name="Sent" />
-      </BaseButton>
-    </div>
-  );
-}
 
 /**
  * Opens the box smoothly when a question arrives while the message field is
@@ -314,7 +244,7 @@ function useOpensSmoothly(open: boolean): RefObject<HTMLElement | null> {
   return box;
 }
 
-function OpenQuestions({ threadId, running, composer }: { threadId: string; running: boolean; composer: PluginComposerApi }): ReactElement | null {
+function OpenQuestions({ threadId, running }: { threadId: string; running: boolean }): ReactElement | null {
   const replyBlocks = useQuestionBlocks(threadId, useOpenReplies(threadId, running));
   // A copy's report came after the thread's last reply (its own agent's next reply drops it): it asks now.
   const copyBlocks = useCopyQuestions(threadId, running);
@@ -327,10 +257,6 @@ function OpenQuestions({ threadId, running, composer }: { threadId: string; runn
   const keys = folded ? "" : blocks.map((block) => nextMoveKey(block.messageId, block.index)).join("\n");
   useEffect(() => (keys === "" ? undefined : showInNextMove(keys.split("\n"))), [keys]);
   const box = useOpensSmoothly(blocks.length > 0);
-  const questions = Math.max(useQuestionCount(scroller, blocks, folded), blocks.length);
-  const staged = useStagedCount(threadId, blocks);
-  // Several questions (in one block or several) are answered together; staging needs the message field's draft.
-  const collects = questions > 1 && typeof composer.replace === "function";
   if (blocks.length === 0) return null;
   const toggle = (): void => {
     const next = !folded;
@@ -353,14 +279,14 @@ function OpenQuestions({ threadId, running, composer }: { threadId: string; runn
         <Icon name="MessageCircle" aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Your next move</span>
         <span className="min-w-0 flex-1 truncate text-right font-normal text-muted-foreground">
-          {folded ? (blocks.length === 1 ? "1 question waits" : `${blocks.length} questions wait`) : collects ? "Pick each, then send" : "Sends when you pick"}
+          {folded ? (blocks.length === 1 ? "1 question waits" : `${blocks.length} questions wait`) : null}
         </span>
         <Icon name={folded ? "ChevronRight" : "ChevronDown"} aria-hidden className="size-4 shrink-0 text-muted-foreground" />
       </button>
       {folded ? null : (
         <div ref={scroller} className="flex max-h-[40dvh] min-w-0 flex-col gap-3 overflow-y-auto overscroll-contain px-3 pb-2">
           <InNextMoveContext value={true}>
-            <NextMoveCollectsContext value={collects}>
+            <SendOutsideContext value={true}>
               {blocks.map((block) => (
                 <div key={`${block.messageId}#${block.index}`} data-genui-fence="" data-genui-renderer="composer">
                   <Fence
@@ -376,11 +302,16 @@ function OpenQuestions({ threadId, running, composer }: { threadId: string; runn
                   />
                 </div>
               ))}
-            </NextMoveCollectsContext>
+            </SendOutsideContext>
           </InNextMoveContext>
         </div>
       )}
-      {folded || !collects || typeof composer.submit !== "function" ? null : <SendAll composer={composer} staged={staged} questions={questions} />}
+      {folded ? null : (
+        // Outside the scroll area, so the Send is always in reach.
+        <div className="border-t border-border px-3 py-2 empty:hidden">
+          <BallotSend group={`${threadId}\n${blocks[0]!.messageId}`} />
+        </div>
+      )}
     </section>
   );
 }
@@ -388,5 +319,5 @@ function OpenQuestions({ threadId, running, composer }: { threadId: string; runn
 /** The composer banner: a thread's message field only, since a new thread has no replies. */
 export function OpenQuestionsBanner(): ReactElement | null {
   const composer = useComposer();
-  return composer.scope.kind === "thread" ? <OpenQuestions threadId={composer.scope.threadId} running={composer.isRunning === true} composer={composer} /> : null;
+  return composer.scope.kind === "thread" ? <OpenQuestions threadId={composer.scope.threadId} running={composer.isRunning === true} /> : null;
 }

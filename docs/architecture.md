@@ -31,7 +31,7 @@ The internals behind [the README](../README.md): how agents learn the language, 
      component for every kind of content. Only the message that ends the
      turn may hold a block: progress notes, thinking and tool input stay
      plain text, and nothing asks the user to decide mid-turn. Questions go
-     in one Form or one run of Buttons (see 6 below). "Read in BB, not a
+     in one Form (see 5 and 6 below). "Read in BB, not a
      terminal" is there for Claude Code, whose own system prompt says replies
      show as markdown in a terminal. Examples here are what moves models:
      the same calculator example stopped being followed when it sat in an
@@ -162,19 +162,28 @@ The internals behind [the README](../README.md): how agents learn the language, 
 5. Interactions re-evaluate the spec locally, with no model call. State
    persists per block in `localStorage`. Inputs outside a Form are local
    what-if state and never reach the agent. Nothing the user picks is sent
-   on its own: the thread's composer is the answer sheet
-   (`ui/answerSheet.ts`, pure rules in `core/answers.ts`). A question is a
-   run of choice Buttons (no action: the label is the answer; `Send(text)`:
-   that text), a Form, a Plan's Approve, a Decision's option, a FollowUps
-   prompt, the replying rows of a List, or a Findings, Dependencies or
-   Pipeline action. Choices are single-select toggles (`aria-pressed`): a
-   pick stages its answer, picking it again withdraws it, a sibling
-   switches; a Set beside a Send runs at once. A Form's first field edit
-   stages the whole Form as one `Label: answer` line per field
-   (`core/form.ts`; a multi-select lists what was picked and what was not,
-   `CSV, JSON (not: XLSX)`), typed fields after a 300 ms pause; there is no
-   submit button, and `submit:` in old replies is accepted and ignored
-   (catalog `legacy` params never reach a signature). Every block of a
+   on its own.
+   A block that asks (`core/questions.ts`: a Form, a Plan, a Decision,
+   DoThis tasks or a Button without an action) is a questionnaire. Its
+   picks are kept per block (`<stateKey>:picks`, `ui/ballot.ts`), the
+   composer is not touched, and one **Send** under the last asking block of
+   the reply (or under *Your next move*) posts every block's answers with
+   `sdk.threads.send` as the user's own message, one `Question: answer` line
+   each in reading order (`core/ballot.ts`, words in `core/ballotText.ts`,
+   `lang: "nb"` on a Form for Norwegian). A `$state`'s initial value, a
+   primary Button, a Plan's required steps and a Decision's leader are
+   preselected and marked as recommended; every single choice gets an
+   "Other" row with a text field. Sending locks the blocks
+   (`<stateKey>:sent` keeps the message).
+   Every other pick goes through the thread's composer, the answer sheet
+   (`ui/answerSheet.ts`, pure rules in `core/answers.ts`): a Button with a
+   `Send(text)` action in a block that asks nothing, a FollowUps prompt, the
+   replying rows of a List, a Findings, Dependencies or Pipeline action, or
+   an app's `genui.answer`. Choices are single-select toggles
+   (`aria-pressed`): a pick stages its answer, picking it again withdraws
+   it, a sibling switches; a Set beside a Send runs at once. `submit:` in
+   old replies is accepted and ignored (catalog `legacy` params never reach
+   a signature). Every block of a
    thread (each its own React root) stages into one module-level sheet per
    thread, which keeps one plain-text "answers block" in the draft: its
    entries in reply order (message by its place in the conversation
@@ -196,11 +205,7 @@ The internals behind [the README](../README.md): how agents learn the language, 
    they stay staged until `onSubmitted`, the reply being superseded (the
    fallback for a composer that reports no submissions), or anything going
    back into the draft (text, a mention, an attachment) or a new pick, which
-   makes it a deletion. A Form stages only on the user's own edit of a
-   field, never because the sheet's entry differs from it; its typed answer
-   waiting out the pause is written first on leaving the field, on Enter, on
-   any press (BB's send button) and when BB starts submitting (those
-   document listeners exist only while an answer is pending). It never
+   makes it a deletion. It never
    focuses the composer or toasts; a muted "In your message" line marks a
    staged question. The sheet (entries, the block's range and the draft text
    it stands in) is read once per thread from `localStorage` and written on
@@ -208,8 +213,7 @@ The internals behind [the README](../README.md): how agents learn the language, 
    Windows on one thread don't merge: the last write wins, and a stale
    window can at worst append a duplicate block. The gallery shows what a
    pick would put in the message; only a thread with no composer on screen
-   (or one without `replace`) sends a pick at once, and its Forms keep a
-   Send button.
+   (or one without `replace`) sends a pick at once.
    A control whose action leaves the block says so
    (`ui/components/action-logic.ts`): a glyph at its end (`Sent` for an
    answer, `ExternalLink` for a link, `Copy` for a copy) and, on hover or
@@ -219,8 +223,7 @@ The internals behind [the README](../README.md): how agents learn the language, 
    "Send as your reply" where a pick is sent at once; a link shows what it
    opens and a copy what it copies. A text the control already shows isn't
    quoted again, unless the button's width cuts its label off (measured as
-   the pointer arrives or focus lands); otherwise it is quoted, as a
-   Decision's weights or a Form's answers. Links show the address the
+   the pointer arrives or focus lands); otherwise it is quoted. Links show the address the
    browser opens, without a user name or password, and one LiveUi won't open
    (not http or https) says so (`openableLink`, shared with LiveUi's
    OpenUrl). A quoted text's later lines are indented, so none reads as
@@ -229,7 +232,7 @@ The internals behind [the README](../README.md): how agents learn the language, 
    end already shows it, or it would promise another action; a picked choice
    shows a check in front instead. Hints hold still under reduced motion.
    This covers Buttons (Decision's, Dependencies' and Pipeline's too), List
-   rows, FollowUps, Form's Send, Plan's Approve, the Findings fix buttons,
+   rows, FollowUps, the Findings fix buttons,
    Entity's link, Waterfall's Open and Board cards. `Set` changes only the
    block, so it gets neither. A block shares one tooltip provider
    (`HintProvider` in LiveUi), so a neighbour's hint shows without waiting
@@ -246,8 +249,8 @@ The internals behind [the README](../README.md): how agents learn the language, 
    of Buttons too). When the user sends the draft (`composer.onSubmitted`)
    every staged answer becomes its block's sent answer (several per block,
    kept as `<stateKey>:answers`; a block's single `:answer` from before
-   reads as one): a choice folds into one "sent" line, a Form turns
-   read-only with "Sent". Once the thread has a message the user wrote
+   reads as one): a choice folds into one "sent" line. An asking block
+   shows the posted message above its disabled **Sent** button instead. Once the thread has a message the user wrote
    after the reply (typed, or sent from anywhere), its open choices go away.
    A message sent in the user's name by bb, a plugin or another thread (a
    leading `[tag]`, or one of the fixed prompts in `isMachineMessage`) is not
