@@ -2,6 +2,7 @@
 // its props defensively (see values.ts), so a malformed node degrades to an
 // Error line instead of breaking the message.
 import { Component, useContext, type ComponentType, type ReactNode } from "react";
+import { siblingRuns } from "../core/buttons";
 import type { ComponentName } from "../core/catalog";
 import { sourceCaption } from "../core/source";
 import type { UiNode } from "../core/types";
@@ -18,6 +19,7 @@ import { Decision, Estimate, Plan } from "./components/decisions";
 import { Callout, Icon, KeyValue, Timeline, Tree } from "./components/content";
 import { Badge, ErrorLine, File, LoadingPlaceholder, Metric, Progress, Steps, Text } from "./components/display";
 import { Dependencies } from "./components/Dependencies";
+import { DoThis } from "./components/DoThis";
 import { EditableTable } from "./components/EditableTable";
 import { Findings } from "./components/Findings";
 import { Coverage } from "./components/Coverage";
@@ -58,6 +60,7 @@ const KEYED: Partial<Record<ComponentName, true>> = {
   Form: true,
   Plan: true,
   Decision: true,
+  DoThis: true,
   FollowUps: true,
   List: true,
   Findings: true,
@@ -110,6 +113,7 @@ const RENDERERS = {
   Rating,
   Button,
   Form,
+  DoThis,
   Timer,
   Quiz,
   Flashcards,
@@ -193,55 +197,29 @@ export function RenderNode({ node, captioned = true }: { node: UiNode; captioned
 }
 
 /**
- * Siblings in order. Every run of consecutive Buttons renders as one
- * ButtonGroup (a wrapping row), even a run of one, so a run growing while a
- * reply streams keeps its earlier buttons mounted. `isolate` puts each node
- * (and each grouped button) behind its own NodeBoundary, for the roots.
+ * Siblings in order. Every run of consecutive Buttons (core/buttons.ts)
+ * renders as one ButtonGroup (a wrapping row), even a run of one, so a run
+ * growing while a reply streams keeps its earlier buttons mounted. `isolate`
+ * puts each node (and each grouped button) behind its own NodeBoundary, for
+ * the roots.
  */
-/**
- * Siblings without a repeat of an error with the same cause: one null (a
- * find that matched nothing) fails every sibling that reads it, so it is
- * said once. Errors without a known cause all stay.
- */
-export function oncePerCause(nodes: readonly UiNode[]): readonly UiNode[] {
-  const causes = new Set<string>();
-  return nodes.filter((node) => {
-    const cause = node.type === "Error" ? node.props.cause : undefined;
-    if (typeof cause !== "string") return true;
-    if (causes.has(cause)) return false;
-    causes.add(cause);
-    return true;
-  });
-}
-
 export function RenderNodes({ nodes, isolate = false }: { nodes: readonly UiNode[]; isolate?: boolean }): ReactNode {
-  // A named value used twice under one parent yields the same key twice.
-  const seen = new Set<string>();
-  const out: ReactNode[] = [];
-  let run: GroupedButton[] | null = null;
-  oncePerCause(nodes).forEach((node, index) => {
-    const key = seen.has(node.key) ? `${node.key}@${index}` : node.key;
-    seen.add(node.key);
-    const element = isolate ? (
-      <NodeBoundary key={key} node={node}>
-        <RenderNode node={node} />
-      </NodeBoundary>
-    ) : (
-      <RenderNode key={key} node={node} />
-    );
-    if (node.type !== "Button") {
-      run = null;
-      out.push(element);
-    } else if (run === null) {
-      // Keyed by its first button, which stays first as the run grows.
-      const buttons: GroupedButton[] = [{ key, props: node.props, element }];
-      run = buttons;
-      out.push(<ButtonGroup key={`buttons:${key}`} buttons={buttons} />);
-    } else {
-      run.push({ key, props: node.props, element });
-    }
+  return siblingRuns(nodes).map((run) => {
+    const elements = run.map(({ key, node }): GroupedButton => ({
+      key,
+      props: node.props,
+      element: isolate ? (
+        <NodeBoundary key={key} node={node}>
+          <RenderNode node={node} />
+        </NodeBoundary>
+      ) : (
+        <RenderNode key={key} node={node} />
+      ),
+    }));
+    const first = elements[0]!;
+    // Keyed by its first button, which stays first as the run grows.
+    return run[0]!.node.type === "Button" ? <ButtonGroup key={`buttons:${first.key}`} buttons={elements} /> : first.element;
   });
-  return out;
 }
 
 interface BoundaryProps {

@@ -8,8 +8,8 @@ import { useSyncExternalStore } from "react";
 const shown = new Map<string, number>();
 const listeners = new Set<() => void>();
 
-/** A block's key: its reply and its index among the reply's ```ui blocks. */
-export const nextMoveKey = (messageId: string, index: number): string => `${messageId}#${index}`;
+/** A block's key: its reply and its index among the reply's ```ui blocks, or its stored UI's id. */
+export const nextMoveKey = (messageId: string, block: number | string): string => `${messageId}#${block}`;
 
 function changed(): void {
   for (const listener of listeners) listener();
@@ -34,8 +34,8 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/** True while the box shows block `index` of reply `messageId`. */
-export function useInNextMove(messageId: string, index: number): boolean {
-  const key = nextMoveKey(messageId, index);
+/** True while the box shows block `block` of reply `messageId`. */
+export function useInNextMove(messageId: string, block: number | string): boolean {
+  const key = nextMoveKey(messageId, block);
   return useSyncExternalStore(subscribe, () => shown.has(key));
 }

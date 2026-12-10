@@ -77,6 +77,8 @@ export interface Quantity {
 }
 
 export interface PlanStep {
+  /** The author's own name for the step, which keeps its tick when titles repeat. */
+  readonly id: string | null;
   readonly title: string;
   readonly detail: string | null;
   readonly files: readonly PlanFile[];
@@ -147,7 +149,7 @@ export interface PlanRead {
   readonly error: string | null;
 }
 
-/** Steps from a list of `{title, detail?, files?, risk?, estimate?, optional?}` or titles; untitled items (still streaming) are left out. */
+/** Steps from a list of `{title, id?, detail?, files?, risk?, estimate?, optional?}` or titles; untitled items (still streaming) are left out. */
 export function readPlan(value: Value | undefined): PlanRead {
   if (!Array.isArray(value)) return { steps: [], error: "Plan needs a list of steps" };
   const steps = value.flatMap((item): PlanStep[] => {
@@ -160,6 +162,7 @@ export function readPlan(value: Value | undefined): PlanRead {
     const estimate = str(fields.estimate) || null;
     return [
       {
+        id: str(fields.id) || null,
         title,
         detail: str(fields.detail ?? fields.description) || null,
         files,

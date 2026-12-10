@@ -23,15 +23,17 @@ const HINT_TEXT_MAX = 200;
  * What pressing does with a control's Send actions (its answer), on the
  * thread's answer sheet (ui/answerSheet.ts): "stage" puts it in the user's
  * message, "send" posts it at once (no composer for the thread on screen),
- * "withdraw" takes the picked answer back out, and "none" skips it (the
+ * "withdraw" takes the picked answer back out, "pick" and "unpick" do the
+ * same in a block that asks (its Send posts it), and "none" skips it (the
  * question is closed, or the control holds no answer).
  */
-export type SendEffect = "stage" | "send" | "withdraw" | "none";
+export type SendEffect = "stage" | "send" | "withdraw" | "pick" | "unpick" | "none";
 
 /** The SendEffect of an answer control that is `open` (its question not closed) and `picked` (its answer staged), where answers go to `target`. */
 export function sendEffect(target: Answers["target"], open: boolean, picked: boolean): SendEffect {
   if (!open) return "none";
-  if (picked) return "withdraw";
+  if (picked) return target === "ballot" ? "unpick" : "withdraw";
+  if (target === "ballot") return "pick";
   return target === "direct" ? "send" : "stage";
 }
 
@@ -53,12 +55,14 @@ export interface ActionIntent {
 export function actionIntent(actions: readonly Action[], { send = "none", shown }: { send?: SendEffect; shown?: string } = {}): ActionIntent {
   const answers = send !== "none" && actions.some((action) => action.type === "send");
   if (answers && send === "withdraw") return { glyph: "Sent", hint: "Take it out of your message" };
+  if (answers && send === "unpick") return { glyph: "Sent", hint: "Take it out of your answers" };
   const glyph = GLYPHS.find(([type]) => (type === "send" ? answers : actions.some((action) => action.type === type)))?.[1] ?? null;
   const visible = shown === undefined ? null : words(shown);
   const lines = actions.flatMap((action) => {
     switch (action.type) {
       case "send":
         if (!answers) return [];
+        if (send === "pick") return [words(action.text) === visible ? "Add to your answers" : `Add “${clip(action.text)}” to your answers`];
         if (send === "stage") return [words(action.text) === visible ? "Add to your message" : `Add “${clip(action.text)}” to your message`];
         return [words(action.text) === visible ? "Send as your reply" : `Send “${clip(action.text)}”`];
       case "openUrl": {

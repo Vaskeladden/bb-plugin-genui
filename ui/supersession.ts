@@ -60,6 +60,18 @@ function userSeq(id: string): number | null {
  * reply: BB's outline can list a rejected steer, sent long before, at its end.
  */
 export function hasLaterUserMessage(items: readonly OutlineItem[] | null, anchorId: string): boolean | null {
+  return hasLaterRow(items, anchorId, (item) => item.machine !== true);
+}
+
+/**
+ * Whether any user row follows the message `anchorId`, a machine's too: the
+ * turn that wrote that reply is over, and its text is finished. Null as above.
+ */
+export function hasLaterTurn(items: readonly OutlineItem[] | null, anchorId: string): boolean | null {
+  return hasLaterRow(items, anchorId, () => true);
+}
+
+function hasLaterRow(items: readonly OutlineItem[] | null, anchorId: string, counts: (item: OutlineItem) => boolean): boolean | null {
   if (items === null) return null;
   const anchor = items.findIndex((item) => item.id === anchorId);
   if (anchor === -1) return null;
@@ -68,7 +80,7 @@ export function hasLaterUserMessage(items: readonly OutlineItem[] | null, anchor
     if (item.role !== "user") continue;
     const seq = userSeq(item.id);
     if (seq !== null && seq < highest) continue;
-    if (index > anchor && item.machine !== true) return true;
+    if (index > anchor && counts(item)) return true;
     if (seq !== null) highest = seq;
   }
   return false;

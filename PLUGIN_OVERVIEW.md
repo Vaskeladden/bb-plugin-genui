@@ -2,7 +2,7 @@
 
 - Charts, tables, diagrams, maps, timelines, kanban boards and roadmaps built from what the agent found, in BB's colours and in light or dark mode.
 - Inputs that work in place: drag a slider, tick a box or edit a table and the result recomputes in the page, with no extra model call.
-- Answers that go back: buttons, choices, forms and plan approvals put your answers in your message, beside what you type, and reach the agent when you send it.
+- Answers that go back: a question comes as one questionnaire with the agent's recommendation already picked, and one Send posts every answer as your message.
 - Tool output as components: test reports, logs, stack traces, lint and type errors, coverage, dependency audits, CI runs and benchmarks, read from the files the agent saved instead of pasted into the reply.
 - Your project, read live from BB: the thread's changes, commits, pull request, worker threads and worktrees.
 - Evidence you can check: acceptance grids that say what was verified and by whom, image comparisons with a pixel difference, and transcripts aligned word by word.

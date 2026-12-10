@@ -224,7 +224,7 @@ describe("OpenQuestionsBanner", () => {
   it("shows the questions of a background Status copy's report before the thread's own", async () => {
     await show("copied");
     const labels = [...container.querySelectorAll('[data-genui-renderer="composer"] button')].map(optionLabel);
-    expect(labels).toEqual(expect.arrayContaining(["shipit · merge", "Wait"]));
+    expect(labels).toEqual(expect.arrayContaining(["shipitmerge", "Wait"]));
     expect(labels).not.toContain("Use Redis");
   });
 
@@ -257,18 +257,18 @@ describe("OpenQuestionsBanner", () => {
     expect(banner()?.querySelector("button")?.getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("sends a pick at once, without staging it in the message field", async () => {
+  it("sends a pick only with the box's Send", async () => {
     await show("twice");
-    const large = [...container.querySelectorAll<HTMLButtonElement>('[data-genui-renderer="composer"] button')].find((button) => optionLabel(button) === "Large");
-    await act(async () => large?.click());
-    expect(sdk.threads.send).toHaveBeenCalledWith(expect.objectContaining({ threadId: "twice", input: [expect.objectContaining({ type: "text", text: "Large" })] }));
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>('[data-genui-renderer="composer"] button')];
+    await act(async () => buttons.find((button) => optionLabel(button) === "Large")?.click());
+    expect(sdk.threads.send).not.toHaveBeenCalled();
+    await act(async () => container.querySelector<HTMLButtonElement>("[data-genui-send] button")?.click());
+    expect(sdk.threads.send).toHaveBeenCalledWith(expect.objectContaining({ threadId: "twice", input: [expect.objectContaining({ type: "text", text: "Cache size: Large" })] }));
   });
 
-  it("puts a plan's Go at the end of its title line", async () => {
+  it("shows a plan's steps ticked, with no Go of its own", async () => {
     await show("plan");
-    const title = [...container.querySelectorAll('[data-genui-renderer="composer"] h3')].find((heading) => heading.textContent === "Path forward");
-    const go = title?.parentElement?.parentElement?.querySelector("button");
-    expect(go?.textContent).toBe("Go");
-    expect([...container.querySelectorAll('[role="checkbox"]')].map(optionLabel)).toEqual(["Merge it", "Archive the helper · its work is merged"]);
+    expect([...container.querySelectorAll('[data-genui-renderer="composer"] button')].map(optionLabel)).not.toContain("Go");
+    expect([...container.querySelectorAll('[role="checkbox"]')].map((box) => box.getAttribute("aria-checked"))).toEqual(["true", "true"]);
   });
 });

@@ -1,15 +1,16 @@
 // One fenced block in an assistant reply: ```ui renders the spec language
 // through LiveUi, ```app renders a sandboxed HTML app. The BB fence slot
 // (SlotFence) and the Status board mount this, so they behave the same.
-import { memo, useCallback, useMemo, useRef } from "react";
+import { memo, useCallback, useContext, useMemo, useRef } from "react";
 import { useBbNavigate, useComposers, useSdk, type ExperimentalLiveFileTarget } from "@get-bb/plugin-sdk/app";
 import { compileStreaming } from "../core";
 import { fileOpenTarget, THREAD_STORAGE_PREFIX } from "../core/file-target";
 import { useAnswerComposers } from "./answerSheet";
 import { AppBlock } from "./AppBlock";
 import { LiveUi, RenderFailure, type AnswerTarget } from "./LiveUi";
+import { InNextMoveContext } from "./runtime";
 import { useAssetLoader, useAudioLoader, useImageLoader, useLoadedData, useTextLoader } from "./useLoadedData";
-import { useReplyIndex, useSuperseded } from "./useSuperseded";
+import { useReplyIndex, useReplyWriting, useSuperseded } from "./useSuperseded";
 import { useMotionScope } from "./components/motion";
 
 export type FenceLanguage = "ui" | "app";
@@ -172,6 +173,9 @@ function UiFence({
   const answers = useAnswerTarget(threadId, messageId, fence, actions, origin);
   const openFile = useCallback((path: string, line?: number) => actions.openFile(threadId, path, line), [actions, threadId]);
   const superseded = useSuperseded(threadId, messageId);
+  const writing = useReplyWriting(threadId, messageId);
+  // Your next move shows finished replies only, and a board's blocks (they have an origin) are no reply.
+  const inNextMove = useContext(InNextMoveContext);
   const motion = useMotionScope();
 
   if (shown?.program == null) {
@@ -203,6 +207,7 @@ function UiFence({
       threadId={threadId}
       blockKey={stateKey}
       streaming={!complete}
+      writing={writing && origin === undefined && !inNextMove}
     />
   );
 }

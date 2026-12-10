@@ -4,8 +4,22 @@ import { Button as BaseButton } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { InFormContext, useBallot, type BallotApi } from "../ballot";
+import { buttonAnswer, recommendedButton } from "../../core/ballot";
+import { isButtonQuestion } from "../../core/buttons";
 import { resolveIconName } from "../icons";
-import { CardDepthContext, InNextMoveContext, NodeKeyContext, questionClosed, sentFor, useAnswers, useUiRuntime } from "../runtime";
+import {
+  AnswersContext,
+  CardDepthContext,
+  CardTitleContext,
+  InNextMoveContext,
+  NodeKeyContext,
+  questionClosed,
+  sentFor,
+  SuggestionAnswersContext,
+  useAnswers,
+  useUiRuntime,
+} from "../runtime";
 import {
   finiteNumber,
   formatNumber,
@@ -21,6 +35,7 @@ import { ACTION_GLYPHS, actionIntent, sendEffect } from "./action-logic";
 import { CheckMark, ErrorLine } from "./display";
 // fields.tsx imports this module's field styles; Radio is only used at render time, so the cycle is safe.
 import { Radio } from "./fields";
+import { ChoiceList, otherChoice, OtherField, withoutOther, type Option } from "./questionnaire";
 import { reducedMotion, useEntrance, type Entrance } from "./motion";
 
 export const FOCUS_RING =
@@ -38,6 +53,12 @@ export const CAPTION = "text-xs leading-5 text-muted-foreground";
 /** One thumb style for both engines: a white knob with a hairline and a soft drop. */
 const THUMB =
   "[&::-webkit-slider-thumb]:size-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border [&::-webkit-slider-thumb]:border-border [&::-webkit-slider-thumb]:bg-background [&::-webkit-slider-thumb]:shadow-[0_1px_3px_rgb(0_0_0/0.18)] [&::-webkit-slider-thumb]:transition-transform active:[&::-webkit-slider-thumb]:scale-110 [&::-moz-range-thumb]:size-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border [&::-moz-range-thumb]:border-border [&::-moz-range-thumb]:bg-background [&::-moz-range-thumb]:shadow-[0_1px_3px_rgb(0_0_0/0.18)]";
+
+/** The questionnaire this field is a question of: it is inside a Form of a block that asks. Else null. */
+export function useAsked(): BallotApi | null {
+  const ballot = useBallot();
+  return useContext(InFormContext) ? ballot : null;
+}
 
 export function Slider({ props }: { props: Props }) {
   const { setValue } = useUiRuntime();
@@ -126,7 +147,9 @@ export function Choice({ props }: { props: Props }) {
   const { setValue } = useUiRuntime();
   const labelId = useId();
   const binding = props.value;
+  const asked = useAsked();
   if (!isBinding(binding)) return <ErrorLine message="Choice needs a $state binding" />;
+  if (asked !== null) return <Radio props={props} />;
   const options = list(props.options);
   const labels = options.map((option) => (isScalar(option) ? String(option) : null));
   const fits =
@@ -203,15 +226,25 @@ export function Input({ props }: { props: Props }) {
   );
 }
 
+/** A questionnaire lists a single choice of up to this many options; a longer one stays a dropdown. */
+const LISTED_MAX_OPTIONS = 8;
+
 /** A native dropdown dressed as a field; option values are positions, so any scalar round-trips. */
 export function Select({ props }: { props: Props }) {
   const { setValue } = useUiRuntime();
+  const asked = useAsked();
   const id = useId();
   const binding = props.value;
   if (!isBinding(binding)) return <ErrorLine message="Select needs a $state binding" />;
   const label = optionalText(props.label);
   const options = list(props.options).filter(isScalar);
   const selected = options.findIndex((option) => option === binding.value);
+  // A questionnaire lists a single choice, with the recommendation and "Other".
+  if (asked !== null && options.length <= LISTED_MAX_OPTIONS) return <Radio props={props} />;
+  const question = `field:${binding.name}`;
+  const other = asked === null ? null : otherChoice(asked, question);
+  const otherPicked = other?.value != null;
+  const start = asked?.initial[binding.name];
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
       {label === null ? null : (
@@ -222,22 +255,31 @@ export function Select({ props }: { props: Props }) {
       <div className="relative min-w-0">
         <select
           id={id}
-          value={selected < 0 ? "" : String(selected)}
+          value={otherPicked ? "other" : selected < 0 ? "" : String(selected)}
           aria-label={label === null ? binding.name : undefined}
-          onChange={(event) => setValue(binding.name, options[Number(event.currentTarget.value)] ?? null)}
-          className={cn(FIELD, "cursor-pointer appearance-none truncate pl-2.5 pr-8", selected < 0 && "text-muted-foreground")}
+          onChange={(event) => {
+            if (event.currentTarget.value === "other") {
+              other?.onPick();
+              return;
+            }
+            setValue(binding.name, options[Number(event.currentTarget.value)] ?? null);
+            asked?.update((picks) => withoutOther(picks, question));
+          }}
+          className={cn(FIELD, "cursor-pointer appearance-none truncate pl-2.5 pr-8", selected < 0 && !otherPicked && "text-muted-foreground")}
         >
-          {selected < 0 ? (
+          {selected < 0 && !otherPicked ? (
             <option value="" disabled>
-              Choose…
+              {asked?.words.choose ?? "Choose…"}
             </option>
           ) : null}
           {options.map((option, index) => (
             // Options are positional; the same value may repeat.
             <option key={index} value={index}>
-              {option === null ? "None" : String(option)}
+              {option === null ? (asked?.words.noOption ?? "None") : String(option)}
+              {asked !== null && option === start && start !== "" && start !== null ? ` (${asked.words.recommendedPill})` : ""}
             </option>
           ))}
+          {asked === null ? null : <option value="other">{asked.words.other}</option>}
         </select>
         <Icon
           name="ChevronDown"
@@ -245,6 +287,7 @@ export function Select({ props }: { props: Props }) {
           className="pointer-events-none absolute right-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
         />
       </div>
+      {other !== null && otherPicked ? <OtherField other={other} /> : null}
     </div>
   );
 }
@@ -252,6 +295,7 @@ export function Select({ props }: { props: Props }) {
 /** Checkboxes over a list state: ticking adds the option (in option order), unticking removes it. */
 export function Checklist({ props }: { props: Props }) {
   const { setValue } = useUiRuntime();
+  const asked = useAsked();
   const inNextMove = useContext(InNextMoveContext);
   const labelId = useId();
   const binding = props.value;
@@ -270,6 +314,23 @@ export function Checklist({ props }: { props: Props }) {
             ...picked.filter((value) => !options.some((candidate) => candidate === value)),
           ],
     );
+  if (asked !== null) {
+    const start = list(asked.initial[binding.name]);
+    return (
+      <ChoiceList
+        label={label}
+        multiple
+        options={options.map((option, index): Option => ({
+          key: String(index),
+          text: option === null ? asked.words.noOption : String(option),
+          detail: null,
+          checked: picked.includes(option),
+          recommended: start.includes(option),
+          onPick: () => toggle(option),
+        }))}
+      />
+    );
+  }
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
       {label === null ? null : (
@@ -641,7 +702,79 @@ function answerTexts(props: Props): string[] {
  * Other buttons (links, copies, local state) run at once and stay.
  * `question` names it where the buttons' keys are not node keys.
  */
-export function ButtonGroup({ buttons, question: given }: { buttons: readonly GroupedButton[]; question?: string }) {
+export function ButtonGroup(props: { buttons: readonly GroupedButton[]; question?: string }) {
+  const ballot = useBallot();
+  const inForm = useContext(InFormContext);
+  const suggestions = useContext(SuggestionAnswersContext);
+  // In a block that asks, choices are a question answered with the Send; a
+  // component's own action buttons (`question`) and Send buttons beside the
+  // questionnaire stay suggestions for the message field.
+  if (
+    ballot !== null &&
+    props.question === undefined &&
+    isButtonQuestion(props.buttons, inForm) &&
+    props.buttons.some((button) => buttonAnswer(button.props) !== null)
+  ) {
+    return <AskedButtons {...props} ballot={ballot} />;
+  }
+  return suggestions === null ? (
+    <StagedButtons {...props} />
+  ) : (
+    <AnswersContext value={suggestions}>
+      <StagedButtons {...props} />
+    </AnswersContext>
+  );
+}
+
+/**
+ * A run of Buttons in a questionnaire: its choices (Send, or no action) as a
+ * single choice, the primary one preselected as the recommendation, with
+ * "Other"; links and copies stay buttons under it.
+ */
+function AskedButtons({ buttons, ballot }: { buttons: readonly GroupedButton[]; ballot: BallotApi }) {
+  const { run } = useUiRuntime();
+  const title = useContext(CardTitleContext);
+  const question = `buttons:${buttons[0]?.key ?? ""}`;
+  const choices = buttons.filter((button) => buttonAnswer(button.props) !== null);
+  const rest = buttons.filter((button) => buttonAnswer(button.props) === null);
+  const recommended = recommendedButton(choices);
+  const picked = ballot.picks.choices[question]?.selection ?? recommended;
+  const options = choices.map((button): Option => {
+    const label = text(button.props.label);
+    const split = label.indexOf(" · ");
+    const answer = buttonAnswer(button.props)!;
+    return {
+      key: button.key,
+      text: split < 0 ? label : label.slice(0, split),
+      detail: split < 0 ? null : label.slice(split + 3),
+      checked: button.key === picked,
+      recommended: button.key === recommended,
+      destructive: button.props.variant === "destructive",
+      onPick: () => {
+        // Its other actions (a Set beside the Send) run as it is picked.
+        const others = list(button.props.action).filter(isAction).filter((action) => action.type !== "send");
+        if (others.length > 0) void run(others);
+        ballot.update((picks) => withoutOther({ ...picks, choices: { ...picks.choices, [question]: { text: answer, selection: button.key } } }, question));
+      },
+    };
+  });
+  return (
+    <div data-button-group="" data-genui-question={question} className="flex min-w-0 flex-col gap-2">
+      <ChoiceList label={null} name={title ?? ballot.words.choice} options={options} other={otherChoice(ballot, question)} />
+      {rest.length === 0 ? null : (
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {rest.map((button) => (
+            <ChoiceContext key={button.key} value={null}>
+              {button.element}
+            </ChoiceContext>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StagedButtons({ buttons, question: given }: { buttons: readonly GroupedButton[]; question?: string }) {
   const { staged, sent, stage } = useAnswers();
   const inNextMove = useContext(InNextMoveContext);
   const question = given ?? `buttons:${buttons[0]?.key ?? ""}`;

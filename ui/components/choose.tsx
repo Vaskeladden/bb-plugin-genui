@@ -11,19 +11,20 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import type { Scalar } from "../../core/types";
+import type { Scalar, Value } from "../../core/types";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { resolveIconName } from "../icons";
 import { RenderNode } from "../render";
-import { CardDepthContext, NodeKeyContext, sentFor, useAnswers, useUiRuntime } from "../runtime";
+import { CardDepthContext, NodeKeyContext, sentFor, useSuggestionAnswers, useUiRuntime } from "../runtime";
 import { isBinding, list, nodes, optionalText, type Props } from "../values";
 import { actionIntent, sendEffect, type SendEffect } from "./action-logic";
 import { cardOptions, followUpPrompts, sameColor, swatchColors, togglePick, type CardOption } from "./choose-logic";
 import { CheckMark, ErrorLine } from "./display";
-import { ActionHint, CAPTION, InMessageLine, SentLine, useClosedChoices } from "./inputs";
+import { ActionHint, CAPTION, InMessageLine, SentLine, useAsked, useClosedChoices } from "./inputs";
 import { useImageUrl, type ImageState } from "./media";
 import { reducedMotion, RISE, useEntrance } from "./motion";
+import { OtherRow, otherChoice, RecommendedPill, withoutOther } from "./questionnaire";
 import { ExpandButton, useGroupPicture, ViewerGroup } from "./viewer";
 
 /** Selectable tiles get an offset ring, so focus never reads as selection. */
@@ -116,6 +117,7 @@ function OptionCard({
   multiple,
   tabIndex,
   onSelect,
+  badge = null,
 }: {
   option: CardOption;
   order: number;
@@ -123,6 +125,8 @@ function OptionCard({
   multiple: boolean;
   tabIndex: number;
   onSelect: () => void;
+  /** The "Recommended" pill, in a questionnaire. */
+  badge?: string | null;
 }) {
   const rise = useEntrance<HTMLDivElement>(RISE);
   const icon = option.icon === null ? null : resolveIconName(option.icon);
@@ -156,7 +160,10 @@ function OptionCard({
             </span>
           )}
           <span className={cn("flex min-w-0 flex-1 flex-col gap-0.5", icon !== null && "self-center")}>
-            <span className="text-sm font-medium leading-5 text-foreground [overflow-wrap:anywhere]">{option.title}</span>
+            <span className="text-sm font-medium leading-5 text-foreground [overflow-wrap:anywhere]">
+              {option.title}
+              {badge === null ? null : <RecommendedPill>{badge}</RecommendedPill>}
+            </span>
             {option.detail === null ? null : (
               <span className="text-xs leading-4 text-muted-foreground [overflow-wrap:anywhere]">{option.detail}</span>
             )}
@@ -179,6 +186,7 @@ function OptionCard({
  */
 export function OptionCards({ props }: { props: Props }) {
   const { setValue } = useUiRuntime();
+  const asked = useAsked();
   const labelId = useId();
   const binding = props.value;
   const options = cardOptions(props.options) ?? [];
@@ -186,13 +194,28 @@ export function OptionCards({ props }: { props: Props }) {
   const multiple = isBinding(binding) && Array.isArray(binding.value);
   const picked = isBinding(binding) ? (multiple ? list(binding.value) : [binding.value]) : [];
   const { group, onKeyDown } = useRovingRadios((index) => {
-    if (isBinding(binding) && !multiple) setValue(binding.name, values[index] ?? null);
+    if (!isBinding(binding) || multiple) return;
+    // The radio after the options is "Other".
+    if (index === values.length) {
+      if (asked !== null) otherChoice(asked, `field:${binding.name}`).onPick();
+      return;
+    }
+    setValue(binding.name, values[index] ?? null);
+    asked?.update((picks) => withoutOther(picks, `field:${binding.name}`));
   });
   if (!isBinding(binding)) return <ErrorLine message="OptionCards needs a $state binding" />;
   if (!Array.isArray(props.options)) return <ErrorLine message="OptionCards options must be a list" />;
   if (options.length === 0) return null;
   const label = optionalText(props.label);
-  const selected = multiple ? -1 : values.findIndex((value) => value === binding.value);
+  const question = `field:${binding.name}`;
+  const other = asked === null || multiple ? null : otherChoice(asked, question);
+  const start = asked?.initial[binding.name];
+  const recommended = (value: Scalar) => (multiple ? list(start).includes(value) : value === start && start !== "" && start !== null);
+  const selected = multiple || other?.value != null ? -1 : values.findIndex((value) => value === binding.value);
+  const pick = (value: Value) => {
+    setValue(binding.name, value);
+    asked?.update((picks) => withoutOther(picks, question));
+  };
   const pictured = options.some((option) => option.image !== null);
   const grid: CSSProperties = {
     gridTemplateColumns: pictured
@@ -207,28 +230,36 @@ export function OptionCards({ props }: { props: Props }) {
         </span>
       )}
       <ViewerGroup>
+        {/* "Other" is one of the group's radios, but not a cell of the grid: spanning it would keep auto-fit's empty tracks. */}
         <div
           ref={group}
           role={multiple ? "group" : "radiogroup"}
           aria-labelledby={label === null ? undefined : labelId}
           aria-label={label === null ? binding.name : undefined}
           onKeyDown={multiple ? undefined : onKeyDown}
-          className="grid min-w-0 gap-2"
-          style={grid}
+          className="flex min-w-0 flex-col gap-2"
         >
-          {options.map((option, index) => (
-            <OptionCard
-              // Options are positional; the same value may repeat.
-              key={index}
-              option={option}
-              order={index}
-              checked={multiple ? picked.includes(option.value) : index === selected}
-              multiple={multiple}
-              // Roving focus for radios: Tab lands on the selected option, else the first.
-              tabIndex={multiple || index === Math.max(0, selected) ? 0 : -1}
-              onSelect={() => setValue(binding.name, multiple ? togglePick(picked, option.value, values) : option.value)}
-            />
-          ))}
+          <div className="grid min-w-0 gap-2" style={grid}>
+            {options.map((option, index) => (
+              <OptionCard
+                // Options are positional; the same value may repeat.
+                key={index}
+                option={option}
+                order={index}
+                checked={multiple ? picked.includes(option.value) : index === selected}
+                multiple={multiple}
+                // Roving focus for radios: Tab lands on the selected option, else the first.
+                tabIndex={multiple || (other?.value == null && index === Math.max(0, selected)) ? 0 : -1}
+                badge={asked !== null && recommended(option.value) ? asked.words.recommendedPill : null}
+                onSelect={() => pick(multiple ? togglePick(picked, option.value, values) : option.value)}
+              />
+            ))}
+          </div>
+          {other === null ? null : (
+            <div className="-mx-1.5 flex min-w-0 flex-col">
+              <OtherRow other={other} tabIndex={other.value != null ? 0 : -1} />
+            </div>
+          )}
         </div>
       </ViewerGroup>
     </div>
@@ -255,13 +286,24 @@ export function Swatches({ props }: { props: Props }) {
   const picker = isBinding(binding);
   const parsed = swatchColors(props.colors, isCssColor);
   const colors = parsed?.colors ?? [];
+  // In a questionnaire a colour is a single choice like any other: recommended, or "Other".
+  const asked = useAsked();
+  const other = asked === null || !picker ? null : otherChoice(asked, `field:${binding.name}`);
+  const pick = (value: string) => {
+    if (!picker) return;
+    setValue(binding.name, value);
+    asked?.update((picks) => withoutOther(picks, `field:${binding.name}`));
+  };
   const { group, onKeyDown } = useRovingRadios((index) => {
-    if (picker && colors[index] !== undefined) setValue(binding.name, colors[index].value);
+    // The radio after the colours is "Other".
+    if (index === colors.length) other?.onPick();
+    else if (colors[index] !== undefined) pick(colors[index].value);
   });
   if (parsed === null) return <ErrorLine message="Swatches colors must be a list" />;
   if (props.value !== undefined && !picker) return <ErrorLine message="Swatches value must be a $state binding" />;
   const label = optionalText(props.label);
-  const selected = picker ? colors.findIndex((color) => sameColor(binding.value, color.value)) : -1;
+  const selected = picker && other?.value == null ? colors.findIndex((color) => sameColor(binding.value, color.value)) : -1;
+  const start = asked !== null && picker ? asked.initial[binding.name] : undefined;
   const invalid =
     parsed.invalid.length === 0 ? null : (
       <ErrorLine message={`Not CSS colors: ${parsed.invalid.join(", ")}`} />
@@ -280,29 +322,33 @@ export function Swatches({ props }: { props: Props }) {
         aria-labelledby={label === null ? undefined : labelId}
         aria-label={label === null ? (picker ? binding.name : "Colors") : undefined}
         onKeyDown={picker ? onKeyDown : undefined}
-        className="grid min-w-0 grid-cols-[repeat(auto-fill,minmax(min(10.5rem,100%),1fr))] gap-2"
+        className="flex min-w-0 flex-col gap-2"
       >
-        {colors.map((color, index) => {
-          const checked = index === selected;
-          const shown = color.name === null ? color.value : `${color.name}, ${color.value}`;
-          return (
-            <SwatchChip
-              // Colours are positional; the same value may repeat.
-              key={index}
-              value={color.value}
-              name={color.name}
-              checked={checked}
-              role={picker ? "radio" : undefined}
-              tabIndex={picker ? (index === Math.max(0, selected) ? 0 : -1) : 0}
-              ariaLabel={picker ? shown : `Copy ${shown}`}
-              onClick={() =>
-                picker
-                  ? setValue(binding.name, color.value)
-                  : run([{ kind: "action", type: "copy", text: color.value }])
-              }
-            />
-          );
-        })}
+        <div className="grid min-w-0 grid-cols-[repeat(auto-fill,minmax(min(10.5rem,100%),1fr))] gap-2">
+          {colors.map((color, index) => {
+            const checked = index === selected;
+            const shown = color.name === null ? color.value : `${color.name}, ${color.value}`;
+            return (
+              <SwatchChip
+                // Colours are positional; the same value may repeat.
+                key={index}
+                value={color.value}
+                name={color.name}
+                checked={checked}
+                role={picker ? "radio" : undefined}
+                tabIndex={picker ? (other?.value == null && index === Math.max(0, selected) ? 0 : -1) : 0}
+                badge={asked !== null && picker && sameColor(start ?? null, color.value) ? asked.words.recommendedPill : null}
+                ariaLabel={picker ? shown : `Copy ${shown}`}
+                onClick={() => (picker ? pick(color.value) : run([{ kind: "action", type: "copy", text: color.value }]))}
+              />
+            );
+          })}
+        </div>
+        {other === null ? null : (
+          <div className="-mx-1.5 flex min-w-0 flex-col">
+            <OtherRow other={other} tabIndex={other.value != null ? 0 : -1} />
+          </div>
+        )}
       </div>
       {invalid}
     </div>
@@ -315,12 +361,15 @@ function SwatchChip({
   checked,
   role,
   tabIndex,
+  badge,
   ariaLabel,
   onClick,
 }: {
   value: string;
   name: string | null;
   checked: boolean;
+  /** "Recommended" on the agent's pick in a questionnaire. */
+  badge: string | null;
   role: "radio" | undefined;
   tabIndex: number;
   ariaLabel: string;
@@ -368,6 +417,11 @@ function SwatchChip({
         >
           {value}
         </span>
+        {badge === null ? null : (
+          <span className="-ml-1.5">
+            <RecommendedPill>{badge}</RecommendedPill>
+          </span>
+        )}
       </span>
       {role === undefined ? (
         <Icon
@@ -389,7 +443,7 @@ function SwatchChip({
  * (leaving a "sent" line) or once the thread moved on.
  */
 export function FollowUps({ props }: { props: Props }) {
-  const { staged, sent, target, stage } = useAnswers();
+  const { staged, sent, target, stage } = useSuggestionAnswers();
   const question = useContext(NodeKeyContext);
   const { closed, gone } = useClosedChoices(question);
   const prompts = followUpPrompts(props.prompts);

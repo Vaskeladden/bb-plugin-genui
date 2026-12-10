@@ -12,7 +12,6 @@ import { cn } from "@/lib/utils";
 import {
   acceptEdits,
   applyEdits,
-  decisionMessage,
   estimateTask,
   estimateTotals,
   estimateUnit,
@@ -21,7 +20,6 @@ import {
   formatWithUnit,
   leaderMargin,
   nudgeWeight,
-  planMessage,
   plainDetail,
   planTotal,
   rankOptions,
@@ -40,14 +38,16 @@ import {
   type Risk,
   type TaskEstimate,
 } from "../../core/decisions";
-import type { Value } from "../../core/types";
-import { CardActionsContext, NodeKeyContext, questionClosed, sentFor, useAnswers, useUiRuntime } from "../runtime";
+import { decisionPick, planChecks, titleIds } from "../../core/ballot";
+import { BALLOT_TEXT, type BallotText, type DecisionText } from "../../core/ballotText";
+import { useBallot } from "../ballot";
+import { CardTitleContext, NodeKeyContext, useUiRuntime } from "../runtime";
 import { propsKey, usePersistedState } from "../usePersistedState";
 import { formatNumber, TONE_PILL, type Props, type Tone } from "../values";
-import { actionIntent, sendEffect } from "./action-logic";
 import { niceScale } from "./chartMath";
 import { ErrorLine } from "./display";
-import { ActionHint, Button, ButtonGroup, CAPTION, FIELD, FOCUS_RING, InMessageLine, OPTION_CHIP, OPTION_LIST, OPTION_ROW, OPTION_TEXT, SentLine } from "./inputs";
+import { CAPTION, FIELD, FOCUS_RING, OPTION_CHIP, OPTION_TEXT } from "./inputs";
+import { ChoiceList, GROUP_LABEL, otherChoice, ROW, withoutOther, type Option } from "./questionnaire";
 import { RISE, useEntrance } from "./motion";
 import { ICON_BUTTON, Panel, QuietLine, ShowAll } from "./projectKit";
 
@@ -58,7 +58,6 @@ const ESTIMATE_ROWS = 25;
 const ESTIMATE_GRID = "grid min-w-0 grid-cols-[minmax(0,1fr)_8rem] gap-x-3 px-3 @lg:grid-cols-[minmax(0,13rem)_minmax(0,1fr)_8rem]";
 
 const RISK_TONE: Record<Risk, Tone> = { low: "good", medium: "warn", high: "bad" };
-const RISK_LABEL: Record<Risk, string> = { low: "Low risk", medium: "Medium risk", high: "High risk" };
 
 function Pill({ tone, children }: { tone: Tone; children: ReactNode }) {
   return (
@@ -103,21 +102,6 @@ function FileChip({ file }: { file: PlanFile }) {
 // ---------------------------------------------------------------------------
 // Plan
 
-interface PlanState {
-  /** Checks the user changed, by step index; the rest follow `optional`. */
-  readonly toggled: Readonly<Record<string, boolean>>;
-}
-
-const PLAN_INITIAL: PlanState = { toggled: {} };
-
-/** Also reads states kept with the note field a Plan once had. */
-function acceptPlanState(stored: unknown): PlanState | null {
-  if (typeof stored !== "object" || stored === null || !("toggled" in stored)) return null;
-  const { toggled } = stored;
-  if (typeof toggled !== "object" || toggled === null || Array.isArray(toggled)) return null;
-  return Object.values(toggled).every((value) => typeof value === "boolean") ? { toggled: toggled as Record<string, boolean> } : null;
-}
-
 /**
  * One step on one compact line: its number (filled while the step is kept),
  * the title and why in a few words, then optional, risk and estimate. The
@@ -128,12 +112,14 @@ function PlanRow({
   index,
   checked,
   frozen,
+  words,
   onToggle,
 }: {
   step: PlanStep;
   index: number;
   checked: boolean;
   frozen: boolean;
+  words: BallotText;
   onToggle: () => void;
 }) {
   const rise = useEntrance<HTMLLIElement>(RISE);
@@ -148,12 +134,13 @@ function PlanRow({
         disabled={frozen}
         onClick={onToggle}
         title={detail === null ? step.title : `${step.title} · ${detail}`}
-        className={cn(OPTION_ROW, FOCUS_RING)}
+        className={cn(ROW, FOCUS_RING)}
       >
         <span
           aria-hidden
           className={cn(
             OPTION_CHIP,
+            "-mt-px size-[22px] rounded-md text-xs",
             checked ? "border-transparent bg-primary text-primary-foreground" : "border-border bg-background text-muted-foreground",
             frozen && "opacity-70",
           )}
@@ -163,6 +150,7 @@ function PlanRow({
         <span
           className={cn(
             OPTION_TEXT,
+            "text-sm",
             !checked && "text-muted-foreground line-through decoration-muted-foreground/60",
           )}
         >
@@ -171,8 +159,8 @@ function PlanRow({
         </span>
         {step.optional || step.risk !== null || step.estimate !== null ? (
           <span className="flex shrink-0 items-center gap-1.5 pt-0.5">
-            {step.optional ? <Pill tone="neutral">Optional</Pill> : null}
-            {step.risk === null ? null : <Pill tone={RISK_TONE[step.risk]}>{RISK_LABEL[step.risk]}</Pill>}
+            {step.optional ? <Pill tone="neutral">{words.optional}</Pill> : null}
+            {step.risk === null ? null : <Pill tone={RISK_TONE[step.risk]}>{words.risk[step.risk]}</Pill>}
             {step.estimate === null ? null : (
               <span className="whitespace-nowrap text-[11px] leading-4 tabular-nums text-muted-foreground">
                 <span className="sr-only">Estimate </span>
@@ -183,7 +171,7 @@ function PlanRow({
         ) : null}
       </button>
       {step.files.length === 0 ? null : (
-        <div className="flex min-w-0 flex-wrap gap-1 pb-1.5 pl-[2.375rem] pr-2.5">
+        <div className="flex min-w-0 flex-wrap gap-1 pb-1.5 pl-[2.375rem] pr-1.5">
           {step.files.map((file, fileIndex) => (
             <FileChip key={fileIndex} file={file} />
           ))}
@@ -193,118 +181,63 @@ function PlanRow({
   );
 }
 
-/** "Go" with every step kept; else the shorter of "Go with 1, 3" and "Go, skip 2". */
-function goLabel(checked: readonly boolean[]): string {
-  const kept = checked.flatMap((on, index) => (on ? [index + 1] : []));
-  const skipped = checked.flatMap((on, index) => (on ? [] : [index + 1]));
-  if (skipped.length === 0) return "Go";
-  return skipped.length < kept.length ? `Go, skip ${skipped.join(", ")}` : `Go with ${kept.join(", ")}`;
-}
-
 /**
- * The agent's plan, and one question, drawn compact like a go-list: one line
- * per numbered step (optional ones start unticked), and a Go button that
- * stages the approval (the steps kept and skipped) in the user's message.
- * Changing the steps after Go updates it; changes in their own words go in
- * the composer. Once sent (or the thread moved on) the steps stay read-only
- * and the line under them is what was sent.
+ * The agent's plan as one group of a questionnaire, drawn compact like a
+ * go-list: one line per numbered step, optional ones starting unticked. The
+ * ticks go with the block's Send; once sent (or the thread moved on) they
+ * stay read-only.
  */
 export function Plan({ props }: { props: Props }) {
-  const { superseded } = useUiRuntime();
-  const { staged, sent, target, stage } = useAnswers();
-  const question = useContext(NodeKeyContext);
-  const titleSlot = useContext(CardActionsContext);
+  const ballot = useBallot();
+  const key = useContext(NodeKeyContext);
   const read = readPlan(props.steps);
-  const [state, setState] = usePersistedState(`${propsKey(props.steps ?? null)}:plan`, PLAN_INITIAL, acceptPlanState);
-  const [sending, setSending] = useState(false);
   const [showAll, setShowAll] = useState(false);
+  const words = ballot?.words ?? BALLOT_TEXT.en;
   const steps = read.error === null ? read.steps : [];
-  const checked = steps.map((step, index) => state.toggled[String(index)] ?? !step.optional);
-  const message = planMessage(steps, checked);
-  const entry = staged.get(question);
-  const closed = questionClosed(sent, question, superseded);
-  // Approved, then the steps changed: the approval follows them (none left: nothing to approve).
-  useEffect(() => {
-    if (closed || entry === undefined || entry.text === message) return;
-    void stage(question, message === "" ? null : { text: message, selection: true });
-  }, [closed, entry, message, question, stage]);
+  const checked = planChecks(steps, ballot?.picks.steps[key]);
   if (read.error !== null) return <ErrorLine message={read.error} />;
-  if (steps.length === 0) return <QuietLine icon="ListTodo">No steps in this plan yet.</QuietLine>;
-  const answered = sentFor(sent, question);
-  const approved = entry !== undefined;
-  const frozen = sending || closed;
+  if (steps.length === 0) return <QuietLine icon="ListTodo">{words.noSteps}</QuietLine>;
+  const frozen = ballot === null || ballot.locked;
   const selected = planTotal(steps, checked);
   const all = planTotal(steps, steps.map(() => true));
   const kept = checked.filter(Boolean).length;
   const risky = steps.filter((step, index) => checked[index] && step.risk === "high").length;
   const shown = showAll ? steps : steps.slice(0, PLAN_ROWS);
   const toggle = (index: number) =>
-    setState((previous) => {
-      const toggled = { ...previous.toggled };
-      const next = !(previous.toggled[String(index)] ?? !steps[index].optional);
+    ballot?.update((picks) => {
+      const toggled = { ...picks.steps[key] };
+      const id = titleIds(steps)[index]!;
+      const next = !planChecks(steps, toggled)[index];
       // Back at its default, the step follows the spec again.
-      if (next === !steps[index].optional) delete toggled[String(index)];
-      else toggled[String(index)] = next;
-      return { toggled };
+      if (next === !steps[index]!.optional) delete toggled[id];
+      else toggled[id] = next;
+      return { ...picks, steps: { ...picks.steps, [key]: toggled } };
     });
   const totalText =
     selected.total === null
       ? null
       : all.total !== null && kept < steps.length && formatQuantity(all.total) !== formatQuantity(selected.total)
-        ? `${formatQuantity(selected.total)} of ${formatQuantity(all.total)}`
+        ? `${formatQuantity(selected.total)} / ${formatQuantity(all.total)}`
         : formatQuantity(selected.total);
   // Only what the rows don't already say: the total, high risks, a mix of units.
   const summary = [
-    totalText === null ? null : `${totalText} in total${selected.unparsed > 0 ? ` + ${selected.unparsed} unsized` : ""}`,
-    selected.mixed ? "estimates mix points and time" : null,
-    risky > 0 ? `${risky} high risk` : null,
+    totalText === null ? null : `${totalText} ${words.inTotal}${selected.unparsed > 0 ? ` + ${selected.unparsed} ${words.unsized}` : ""}`,
+    selected.mixed ? words.mixedEstimates : null,
+    risky > 0 ? `${risky} ${words.highRisk}` : null,
   ].filter((part): part is string => part !== null);
-  const approve = async () => {
-    setSending(true);
-    await stage(question, approved ? null : { text: message, selection: true });
-    setSending(false);
-  };
-  // The hint quotes what Go puts in the message.
-  const go = (
-    <ActionHint hint={actionIntent([{ kind: "action", type: "send", text: message }], { send: sendEffect(target, true, approved), shown: message }).hint}>
-      <BaseButton
-        type="button"
-        size="sm"
-        variant={approved ? "outline" : "default"}
-        disabled={sending || message === ""}
-        aria-busy={sending || undefined}
-        aria-pressed={target === "direct" ? undefined : approved}
-        onClick={() => void approve()}
-        className={cn("h-7 w-fit max-w-full gap-1.5 px-3 text-xs font-semibold", approved && "border-transparent bg-surface-recessed text-foreground ring-2 ring-[var(--color-timeline-accent,var(--primary))] ring-offset-1 ring-offset-background")}
-      >
-        {approved ? <Icon name="Check" aria-hidden className="size-3.5 shrink-0" /> : null}
-        <span className="truncate">{goLabel(checked)}</span>
-      </BaseButton>
-    </ActionHint>
-  );
-  // In Your next move with nothing to say beside it, Go sits at the end of the Card's title line.
-  const goOnTitle = titleSlot !== null && summary.length === 0 && message !== "" && !approved;
   return (
-    <section aria-label="Plan" className="flex min-w-0 flex-col gap-1.5 text-foreground">
-      <ol aria-label="Steps" className={cn(OPTION_LIST, "m-0 list-none p-0")}>
+    <section aria-label={words.steps} data-genui-question={key} className="flex min-w-0 flex-col gap-0.5 text-foreground">
+      <span className={GROUP_LABEL}>{words.steps}</span>
+      <ol aria-label="Steps" className="-mx-1.5 m-0 flex min-w-0 list-none flex-col p-0">
         {shown.map((step, index) => (
-          <PlanRow key={index} step={step} index={index} checked={checked[index]} frozen={frozen} onToggle={() => toggle(index)} />
+          <PlanRow key={index} step={step} index={index} checked={checked[index]} frozen={frozen} words={words} onToggle={() => toggle(index)} />
         ))}
         {shown.length < steps.length ? <ShowAll count={steps.length} noun="steps" onClick={() => setShowAll(true)} /> : null}
       </ol>
-      {answered !== null ? (
-        <div className="px-1">
-          <SentLine text={answered.question !== null || answered.text === message ? answered.text : null} />
-        </div>
-      ) : closed ? null : goOnTitle && titleSlot !== null ? (
-        createPortal(<div data-genui-question={question}>{go}</div>, titleSlot)
-      ) : (
-        <div data-genui-question={question} className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 px-0.5">
-          <span aria-live="polite" className="min-w-0 flex-1 basis-40 text-[11px] leading-4 text-muted-foreground [overflow-wrap:anywhere]">
-            {approved ? <InMessageLine /> : message === "" ? "Tick a step to go." : summary.join(" · ")}
-          </span>
-          {go}
-        </div>
+      {summary.length === 0 ? null : (
+        <span aria-live="polite" className="px-1 text-[11px] leading-4 text-muted-foreground [overflow-wrap:anywhere]">
+          {summary.join(" · ")}
+        </span>
       )}
     </section>
   );
@@ -320,14 +253,8 @@ function scoreTint(score: number | null, scale: number): string | undefined {
   return `color-mix(in oklch, var(--color-timeline-accent, var(--primary)) ${Math.round(4 + ratio * 34)}%, transparent)`;
 }
 
-function acceptWeights(count: number) {
-  return (stored: unknown): number[] | null =>
-    Array.isArray(stored) && stored.length === count && stored.every((value) => typeof value === "number" && Number.isFinite(value) && value >= 0)
-      ? stored
-      : null;
-}
-
 function WeightControl({
+  words,
   name,
   weight,
   step,
@@ -335,6 +262,7 @@ function WeightControl({
   disabled,
   onChange,
 }: {
+  words: DecisionText;
   name: string;
   weight: number;
   step: number;
@@ -343,10 +271,10 @@ function WeightControl({
   onChange: (weight: number) => void;
 }) {
   return (
-    <div role="group" aria-label={`Weight of ${name}`} className="inline-flex h-7 shrink-0 items-center rounded-md border border-border bg-background">
+    <div role="group" aria-label={words.weightOf(name)} className="inline-flex h-7 shrink-0 items-center rounded-md border border-border bg-background">
       <button
         type="button"
-        aria-label={`Lower weight of ${name}`}
+        aria-label={words.lowerWeightOf(name)}
         disabled={disabled || weight <= 0}
         onClick={() => onChange(nudgeWeight(weight, -1, step, max))}
         className={cn(ICON_BUTTON, "rounded-r-none disabled:opacity-40")}
@@ -358,7 +286,7 @@ function WeightControl({
       </output>
       <button
         type="button"
-        aria-label={`Raise weight of ${name}`}
+        aria-label={words.raiseWeightOf(name)}
         disabled={disabled || weight >= max}
         onClick={() => onChange(nudgeWeight(weight, 1, step, max))}
         className={cn(ICON_BUTTON, "rounded-l-none disabled:opacity-40")}
@@ -369,21 +297,21 @@ function WeightControl({
   );
 }
 
-function ProsCons({ pros, cons, note }: { pros: readonly string[]; cons: readonly string[]; note: string | null }) {
+function ProsCons({ words, pros, cons, note }: { words: DecisionText; pros: readonly string[]; cons: readonly string[]; note: string | null }) {
   if (pros.length === 0 && cons.length === 0 && note === null) return <span className="text-xs text-muted-foreground">—</span>;
   return (
     <div className="flex min-w-0 flex-col gap-1 text-xs leading-4">
       {pros.map((pro, index) => (
         <span key={`p${index}`} className="flex min-w-0 gap-1.5">
           <span aria-hidden className="shrink-0 font-semibold text-success">+</span>
-          <span className="sr-only">Pro: </span>
+          <span className="sr-only">{words.pro}: </span>
           <span className="min-w-0 text-foreground [overflow-wrap:anywhere]">{pro}</span>
         </span>
       ))}
       {cons.map((con, index) => (
         <span key={`c${index}`} className="flex min-w-0 gap-1.5">
           <span aria-hidden className="shrink-0 font-semibold text-destructive">−</span>
-          <span className="sr-only">Con: </span>
+          <span className="sr-only">{words.con}: </span>
           <span className="min-w-0 text-foreground [overflow-wrap:anywhere]">{con}</span>
         </span>
       ))}
@@ -397,25 +325,25 @@ function share(weight: number, sum: number): string {
 }
 
 /** One line on who leads: "BullMQ leads with 4.25 of 5, 0.25 ahead of SQS." */
-function Verdict({ model, ranked }: { model: DecisionModel; ranked: readonly Ranked[] }) {
+function Verdict({ model, ranked, words }: { model: DecisionModel; ranked: readonly Ranked[]; words: DecisionText }) {
   const lead = leaderMargin(ranked);
   if (lead === null) return null;
   const leader = model.options[ranked[0].index];
-  const score = `${formatNumber(ranked[0].total)} of ${model.scale}`;
+  const score = `${formatNumber(ranked[0].total)} ${words.of} ${model.scale}`;
   if (lead.tied.length > 0) {
     const names = [leader.name, ...lead.tied.map((index) => model.options[index].name)];
     return (
       <p className="m-0 text-sm leading-5 text-foreground">
-        <span className="font-semibold">{names.slice(0, -1).join(", ")} and {names[names.length - 1]}</span> are tied at {score}.
+        <span className="font-semibold">{names.slice(0, -1).join(", ")} {words.and} {names[names.length - 1]}</span> {words.tiedAt} {score}.
       </p>
     );
   }
   return (
     <p className="m-0 text-sm leading-5 text-foreground">
-      <span className="font-semibold">{leader.name}</span> leads with {score}
+      <span className="font-semibold">{leader.name}</span> {words.leadsWith} {score}
       {ranked.length > 1 ? (
         <>
-          , <span className="tabular-nums">{formatNumber(lead.margin)}</span> ahead of {model.options[ranked[1].index].name}
+          , <span className="tabular-nums">{formatNumber(lead.margin)}</span> {words.aheadOf} {model.options[ranked[1].index].name}
         </>
       ) : null}
       .
@@ -432,21 +360,19 @@ function Verdict({ model, ranked }: { model: DecisionModel; ranked: readonly Ran
  * best first.
  */
 export function Decision({ props }: { props: Props }) {
-  const { superseded } = useUiRuntime();
-  const { sent } = useAnswers();
+  const ballot = useBallot();
   const question = useContext(NodeKeyContext);
+  const title = useContext(CardTitleContext);
+  const words = (ballot?.words ?? BALLOT_TEXT.en).decisionView;
   const read = readDecision(props.options, props.criteria);
-  const criteriaCount = read.ok ? read.model.criteria.length : 0;
   const initial = read.ok ? read.model.criteria.map((criterion) => criterion.weight) : [];
-  const [weights, setWeights] = usePersistedState(
-    `${propsKey([props.options ?? null, props.criteria ?? null])}:weights`,
-    initial,
-    acceptWeights(criteriaCount),
-  );
+  const weights = ballot?.picks.weights[question] ?? initial;
+  const setWeights = (next: (previous: readonly number[]) => readonly number[]) =>
+    ballot?.update((picks) => ({ ...picks, weights: { ...picks.weights, [question]: next(picks.weights[question] ?? initial) } }));
   const [details, setDetails] = useState(false);
   if (!read.ok) return <ErrorLine message={read.error} />;
   const model = read.model;
-  if (model.options.length === 0) return <QuietLine icon="Target">No options to compare yet.</QuietLine>;
+  if (model.options.length === 0) return <QuietLine icon="Target">{words.noOptions}</QuietLine>;
   // While criteria stream in, the stored weights may be shorter: new ones take their spec weight.
   const current = model.criteria.map((criterion, index) => weights[index] ?? criterion.weight);
   const sum = current.reduce((total, weight) => total + weight, 0);
@@ -456,23 +382,27 @@ export function Decision({ props }: { props: Props }) {
   const rankOf = new Map(ranked.map((entry, position) => [entry.index, position]));
   const leader = ranked[0].index;
   const tiedLead = (leaderMargin(ranked)?.tied.length ?? 0) > 0;
-  const frozen = questionClosed(sent, question, superseded);
+  const frozen = ballot === null || ballot.locked;
   const changed = current.some((weight, index) => weight !== initial[index]);
   const hasDetails = model.options.some((option) => option.pros.length > 0 || option.cons.length > 0 || option.note !== null);
   const setWeight = (index: number, weight: number) =>
     setWeights((previous) => model.criteria.map((criterion, position) => (position === index ? weight : (previous[position] ?? criterion.weight))));
-  const buttons = ranked.map((entry) => {
-    const name = model.options[entry.index].name;
-    const buttonProps: Props = {
-      label: `Go with ${name}`,
-      variant: entry.index === leader && !tiedLead ? "primary" : "secondary",
-      action: [{ kind: "action", type: "send", text: decisionMessage(model, entry.index, current) }] satisfies Value[],
-    };
-    return { key: String(entry.index), props: buttonProps, element: <Button props={buttonProps} /> };
-  });
+  const pick = ballot === null ? null : decisionPick({ key: question, props }, ballot.picks);
+  const options = ranked.map((entry): Option => ({
+    key: String(entry.index),
+    text: model.options[entry.index].name,
+    detail: null,
+    checked: pick?.selected === entry.index,
+    recommended: pick?.recommended === entry.index,
+    onPick: () =>
+      ballot?.update((picks) =>
+        withoutOther({ ...picks, choices: { ...picks.choices, [question]: { text: model.options[entry.index].name, selection: entry.index } } }, question),
+      ),
+  }));
   const weightCell = (index: number) => (
     <div className="flex items-center gap-2">
       <WeightControl
+        words={words}
         name={model.criteria[index].name}
         weight={current[index]}
         step={step}
@@ -493,43 +423,43 @@ export function Decision({ props }: { props: Props }) {
   );
   return (
     <Panel
-      label="Decision"
+      label={(ballot?.words ?? BALLOT_TEXT.en).decision}
       header={
         <>
-          <span className="font-medium text-foreground">Decision</span>
+          <span className="font-medium text-foreground">{(ballot?.words ?? BALLOT_TEXT.en).decision}</span>
           <span className="tabular-nums">
-            {model.options.length} options · {model.criteria.length} {model.criteria.length === 1 ? "criterion" : "criteria"} · scores 0–{model.scale}
+            {words.options(model.options.length)} · {words.criteria(model.criteria.length)} · {words.scores(model.scale)}
           </span>
           {changed && !frozen ? (
             <button
               type="button"
-              onClick={() => setWeights(initial)}
+              onClick={() => setWeights(() => initial)}
               className={cn("ml-auto inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground", FOCUS_RING)}
             >
               <Icon name="RotateCcw" aria-hidden className="size-3" />
-              Reset weights
+              {words.resetWeights}
             </button>
           ) : null}
         </>
       }
     >
       <div className="@container flex min-w-0 flex-col gap-3 px-3 py-3">
-        <Verdict model={model} ranked={ranked} />
+        <Verdict model={model} ranked={ranked} words={words} />
         {/* Wide: criteria as rows (weights at hand), options as columns in the given order. */}
         <div className="hidden min-w-0 overflow-x-auto @lg:block">
           <table className="w-full border-collapse text-sm">
             <thead>
               <tr className="text-xs text-muted-foreground">
                 <th scope="col" className="pb-2 pr-3 text-left font-normal">
-                  Criterion
+                  {words.criterion}
                 </th>
                 <th scope="col" className="pb-2 pr-3 text-left font-normal">
-                  Weight
+                  {words.weight}
                 </th>
                 {model.options.map((option, index) => (
                   <th key={index} scope="col" className="max-w-40 px-1.5 pb-2 text-center align-bottom font-medium text-foreground">
                     <span className="flex flex-col items-center gap-1">
-                      {index === leader && !tiedLead ? <Pill tone="info">Leads</Pill> : null}
+                      {index === leader && !tiedLead ? <Pill tone="info">{words.leads}</Pill> : null}
                       <span className="[overflow-wrap:anywhere]">{option.name}</span>
                     </span>
                   </th>
@@ -553,7 +483,7 @@ export function Decision({ props }: { props: Props }) {
               ))}
               <tr className="border-t border-border">
                 <th scope="row" colSpan={2} className="py-2 pr-3 text-left align-middle text-xs font-normal text-muted-foreground">
-                  Weighted score
+                  {words.weightedScore}
                 </th>
                 {model.options.map((option, index) => {
                   const entry = ranked[rankOf.get(index) ?? 0];
@@ -573,11 +503,11 @@ export function Decision({ props }: { props: Props }) {
           </table>
         </div>
         {details ? (
-          <ul aria-label="Pros and cons" className="m-0 hidden min-w-0 list-none grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-2 p-0 @lg:grid">
+          <ul aria-label={words.prosAndCons} className="m-0 hidden min-w-0 list-none grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-2 p-0 @lg:grid">
             {model.options.map((option, index) => (
               <li key={index} className="flex min-w-0 flex-col gap-1.5 rounded-lg bg-surface-recessed px-3 py-2.5">
                 <span className="text-xs font-medium leading-4 text-foreground">{option.name}</span>
-                <ProsCons pros={option.pros} cons={option.cons} note={option.note} />
+                <ProsCons words={words} pros={option.pros} cons={option.cons} note={option.note} />
               </li>
             ))}
           </ul>
@@ -585,7 +515,7 @@ export function Decision({ props }: { props: Props }) {
         {/* Narrow: the weights, then one card per option, best first. */}
         <div className="flex min-w-0 flex-col gap-3 @lg:hidden">
           <div className="flex min-w-0 flex-col gap-1">
-            <span className={CAPTION}>Weights</span>
+            <span className={CAPTION}>{words.weights}</span>
             {model.criteria.map((criterion, index) => (
               <div key={index} className="flex min-w-0 items-center justify-between gap-3">
                 <span className="min-w-0 text-sm leading-5 text-foreground [overflow-wrap:anywhere]">
@@ -596,7 +526,7 @@ export function Decision({ props }: { props: Props }) {
               </div>
             ))}
           </div>
-          <ol aria-label="Ranking" className="m-0 flex min-w-0 list-none flex-col gap-2 p-0">
+          <ol aria-label={words.ranking} className="m-0 flex min-w-0 list-none flex-col gap-2 p-0">
             {ranked.map((entry, position) => {
               const option = model.options[entry.index];
               return (
@@ -604,7 +534,7 @@ export function Decision({ props }: { props: Props }) {
                   <div className="flex min-w-0 items-baseline gap-2">
                     <span className="text-xs tabular-nums text-muted-foreground">#{position + 1}</span>
                     <span className="min-w-0 flex-1 text-sm font-medium leading-5 text-foreground [overflow-wrap:anywhere]">{option.name}</span>
-                    {entry.index === leader && !tiedLead ? <Pill tone="info">Leads</Pill> : null}
+                    {entry.index === leader && !tiedLead ? <Pill tone="info">{words.leads}</Pill> : null}
                     <span className="text-[15px] font-semibold tabular-nums text-foreground">{formatNumber(entry.total)}</span>
                   </div>
                   <div aria-hidden className="h-1 overflow-hidden rounded-full bg-muted">
@@ -621,7 +551,7 @@ export function Decision({ props }: { props: Props }) {
                       </div>
                     ))}
                   </dl>
-                  {details ? <ProsCons pros={option.pros} cons={option.cons} note={option.note} /> : null}
+                  {details ? <ProsCons words={words} pros={option.pros} cons={option.cons} note={option.note} /> : null}
                 </li>
               );
             })}
@@ -635,7 +565,7 @@ export function Decision({ props }: { props: Props }) {
             className={cn("-ml-1.5 inline-flex w-fit cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground", FOCUS_RING)}
           >
             <Icon name={details ? "ChevronDown" : "ChevronRight"} aria-hidden className="size-3.5" />
-            {details ? "Hide pros and cons" : "Show pros and cons"}
+            {details ? words.hideProsAndCons : words.showProsAndCons}
           </button>
         ) : null}
         {model.issues.slice(0, 5).map((issue, index) => (
@@ -643,7 +573,7 @@ export function Decision({ props }: { props: Props }) {
             {issue}
           </QuietLine>
         ))}
-        <ButtonGroup buttons={buttons} question={question} />
+        {ballot === null ? null : <ChoiceList label={null} name={title ?? ballot.words.decision} options={options} other={otherChoice(ballot, question)} />}
       </div>
     </Panel>
   );

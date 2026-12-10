@@ -6,9 +6,10 @@
 // is a module-level store per thread that each block subscribes to. The
 // pure rules (order, writing the block, following it through the user's
 // edits) are in core/answers.ts.
-import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { answersText, trackBlock, writeBlock, type StagedEntry, type WrittenBlock } from "../core/answers";
+import { forgetRunning, reportRunning } from "./ballot";
 
 /** What a question's control shows as picked: a button's key, a row's index, `true` for a touched Form or an approved Plan. */
 export type Selection = string | number | boolean;
@@ -264,13 +265,11 @@ export class AnswerSheet {
    * edit inside it (or one that can't be told apart from the user's own
    * text) makes it the user's, and the next change writes a fresh block; a
    * deletion withdraws its answers. A draft emptied while BB submits is the
-   * send; emptied otherwise, it waits to see which it was. A send that
-   * starts first writes any Form answer still waiting out its typing pause.
+   * send; emptied otherwise, it waits to see which it was.
    */
   observe(composer: PluginComposerApi): void {
     if (composer !== this.composer()) return;
     const submitting = composer.isSubmitting;
-    if (submitting && !this.submitting) flushAnswers();
     this.submitting = submitting;
     const draft = composer.draft;
     if (draft === this.lastDraft) return;
@@ -438,43 +437,6 @@ export function useBlockAnswers(sheet: AnswerSheet, block: string): BlockAnswers
   return useSyncExternalStore(sheet.subscribe, () => sheet.snapshot(block));
 }
 
-/** Answers waiting for a pause in the typing, to write now. */
-const PENDING = new Set<() => void>();
-
-/** Writes every answer still waiting for a pause in the typing (a Form's text field), so a send never misses it. */
-export function flushAnswers(): void {
-  for (const flush of [...PENDING]) flush();
-}
-
-function flushOnEnter(event: KeyboardEvent): void {
-  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) flushAnswers();
-}
-
-function release(run: () => void): void {
-  if (!PENDING.delete(run) || PENDING.size > 0) return;
-  document.removeEventListener("keydown", flushOnEnter, true);
-  document.removeEventListener("pointerdown", flushAnswers, true);
-}
-
-/**
- * Registers `flush`, an answer waiting for a pause in the typing; returns
- * its release. While any is pending, Enter anywhere and any press (BB's
- * send button) flush them first, in the capture phase, as does a field
- * losing focus (Form); with none pending, nothing listens.
- */
-export function deferAnswer(flush: () => void): () => void {
-  if (PENDING.size === 0) {
-    document.addEventListener("keydown", flushOnEnter, true);
-    document.addEventListener("pointerdown", flushAnswers, true);
-  }
-  const run = () => {
-    release(run);
-    flush();
-  };
-  PENDING.add(run);
-  return () => release(run);
-}
-
 /**
  * Hands each thread composer on screen to its thread's sheet and lets the
  * sheet read every draft change. Call it where `composers` re-renders with
@@ -485,6 +447,7 @@ export function useAnswerComposers(composers: readonly PluginComposerApi[]): voi
   const threads = composers.flatMap((composer) =>
     composer.scope.kind === "thread" && typeof composer.replace === "function" ? [{ composer, sheet: sheetFor(composer.scope.threadId) }] : [],
   );
+  const [reporter] = useState(() => Symbol());
   const current = useRef(threads);
   current.current = threads;
   const identity = threads.map(({ composer }) => composer.key).join("\n");
@@ -497,5 +460,8 @@ export function useAnswerComposers(composers: readonly PluginComposerApi[]): voi
   }, [identity]);
   useEffect(() => {
     for (const { composer, sheet } of threads) sheet.observe(composer);
+    // A questionnaire's Send waits while its reply is still being written.
+    reportRunning(reporter, composers);
   });
+  useEffect(() => () => forgetRunning(reporter), [reporter]);
 }

@@ -116,8 +116,9 @@ export function useUiRuntime(): UiRuntime {
 
 /**
  * The block's questions (reply choices, Forms, a Plan's approval) and their
- * answers. A pick is staged into the answers block of the user's draft, and
- * goes to the agent when they send it (ui/answerSheet.ts).
+ * answers. In a block that asks, picks stay in the block until its Send
+ * (ui/ballot.ts); in any other, a pick is staged into the answers block of the
+ * user's draft and goes to the agent when they send it (ui/answerSheet.ts).
  */
 export interface Answers {
   /** Staged answers of this block, by question id. */
@@ -128,9 +129,9 @@ export interface Answers {
    * Where a pick goes: the thread's composer, the gallery's preview, or
    * (no composer for the thread) straight to the thread as a message.
    */
-  readonly target: "composer" | "gallery" | "direct";
+  readonly target: "composer" | "gallery" | "direct" | "ballot";
   /** Stages `answer` as the answer to `question`, or withdraws it (null). With target "direct", sends it; resolves once sent (failures are shown, never thrown). */
-  stage(question: string, answer: { readonly text: string; readonly selection: Selection } | null): Promise<void>;
+  stage(question: string, answer: { readonly text: string; readonly selection: Selection; readonly order?: number } | null): Promise<void>;
 }
 
 export const AnswersContext = createContext<Answers | null>(null);
@@ -139,6 +140,18 @@ export function useAnswers(): Answers {
   const answers = useContext(AnswersContext);
   if (answers === null) throw new Error("useAnswers used outside a rendered UI");
   return answers;
+}
+
+/**
+ * In a block that asks, FollowUps stay suggestions for the message field
+ * (they are not answers); elsewhere null, and they use the block's answers.
+ */
+export const SuggestionAnswersContext = createContext<Answers | null>(null);
+
+export function useSuggestionAnswers(): Answers {
+  const suggestions = useContext(SuggestionAnswersContext);
+  const answers = useAnswers();
+  return suggestions ?? answers;
 }
 
 /**
@@ -178,22 +191,12 @@ export const CardDepthContext = createContext(0);
 /**
  * True inside Your next move above the message field: the box is already the
  * frame, so the outermost Card draws flat (no border, no padding, a small
- * title) to keep the box as small as it can be. A pick there sends at once.
+ * title) to keep the box as small as it can be.
  */
 export const InNextMoveContext = createContext(false);
 
-/**
- * True when Your next move holds more than one question: a pick there is
- * staged in the user's message like a reply's, and the box's own Send sends
- * every answer at once, so answering one never closes the others.
- */
-export const NextMoveCollectsContext = createContext(false);
-
-/**
- * In Your next move, the place at the end of the Card's title line where a
- * question puts its one action (a Plan's Go); null elsewhere.
- */
-export const CardActionsContext = createContext<HTMLElement | null>(null);
+/** The title of the nearest titled Card: what a questionnaire calls a question without a label of its own. Null outside one. */
+export const CardTitleContext = createContext<string | null>(null);
 
 /** True inside a Table cell, where Badges render as a status dot plus text. */
 export const InTableContext = createContext(false);

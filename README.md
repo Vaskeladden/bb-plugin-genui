@@ -12,7 +12,7 @@
 
 ---
 
-Agents in BB answer in markdown: a table for a comparison, a numbered list for a plan, a wall of pasted output after a test run. With this plugin they answer with the component the content calls for, and you can use it. Drag a slider and the numbers recompute. Click a box in a diagram to read about it. Pick an option or fill in a form and your answer goes into your message, beside anything you type; you send it when you're ready.
+Agents in BB answer in markdown: a table for a comparison, a numbered list for a plan, a wall of pasted output after a test run. With this plugin they answer with the component the content calls for, and you can use it. Drag a slider and the numbers recompute. Click a box in a diagram to read about it. Answer a question with one **Send**, with the agent's recommendation already picked.
 
 There is nothing to set up. Once the plugin is on, agents in your threads know the components and use them on their own.
 
@@ -25,19 +25,19 @@ The agent writes a short block in its reply:
 $seats = 10
 $plan = "Pro"
 price = $plan == "Pro" ? 29 : 12
-Card("Estimate", [Form([
+Card("Estimate", [
   Row([Choice($plan, ["Basic", "Pro"], label: "Plan"), Slider($seats, 1, 50, label: "Seats")]),
   Metric("Total", "$" + fmt(price * $seats))
-])])
+])
 ```
 ````
 
-BB shows a card with a plan switch, a seat slider and a live total. Moving the slider recomputes the total in the page, without another model call. Your first change puts `Plan: Pro` and `Seats: 12` in your message box; every later change keeps those lines up to date, and they reach the agent when you send.
+BB shows a card with a plan switch, a seat slider and a live total. Moving the slider recomputes the total in the page, without another model call. Inputs in a `Form` are a question to you instead: pick, then press **Send**, and your message reads `Plan: Pro` and `Seats: 12`.
 
 ## What you get
 
-- **88 components in 11 groups**, from cards, tables and charts to maps, kanban boards, Gantt roadmaps, quizzes, real 3D scenes, GPU shaders and sandboxed mini-apps. Browse all of them, with 180+ examples, on the **Gen-UI Gallery** page in BB's sidebar.
-- **Interactive without extra model calls.** Sliders, toggles, editable tables and filters re-evaluate the UI in the page. Buttons, forms and plan approvals put your answers in your message, however many questions a reply asks; nothing is sent until you send it.
+- **89 components in 11 groups**, from cards, tables and charts to maps, kanban boards, Gantt roadmaps, quizzes, real 3D scenes, GPU shaders and sandboxed mini-apps. Browse all of them, with 180+ examples, on the **Gen-UI Gallery** page in BB's sidebar.
+- **Interactive without extra model calls.** Sliders, toggles, editable tables and filters re-evaluate the UI in the page. A question (a form, choice buttons, a plan, a decision, tasks only you can do) has one **Send** that posts every answer as your message; other picks, such as a follow-up, go into your message box for you to send.
 - **Files instead of retyped numbers.** The agent saves what a tool printed and the component reads it: test reports (vitest, jest, JUnit), logs, ESLint / `tsc` / SARIF findings, coverage (lcov, istanbul, coverage.py, Go), `npm outdated` and `npm audit`, CI runs, HAR files, hyperfine benchmarks. Code is shown from the file, at the lines asked for. Tables, charts and metrics say where their numbers came from: the file they loaded, or the `source:` the agent gave.
 - **Your BB project, read live.** `Changes()`, `Commits()`, `PullRequest()`, `Threads()` and `Environments()` show the thread's diff, its branch, its pull request, its workers and your worktrees, straight from BB.
 - **Evidence you can check.** Acceptance grids that say what was really verified and by whom, image comparisons with a pixel difference, transcripts aligned word by word with their word error rate, and the chain from a commit to what is actually installed or deployed.
@@ -62,7 +62,7 @@ BB shows a card with a plan switch, a seat slider and a live total. Moving the s
   </tr>
   <tr>
     <td><b>Inputs</b></td>
-    <td>Slider · Stepper · Toggle · Choice · Radio · Select · Checklist · ListEditor · Input · TextArea · DateInput · Rating · OptionCards · Swatches · EditableTable · Button · Form · FollowUps</td>
+    <td>Slider · Stepper · Toggle · Choice · Radio · Select · Checklist · DoThis · ListEditor · Input · TextArea · DateInput · Rating · OptionCards · Swatches · EditableTable · Button · Form · FollowUps</td>
   </tr>
   <tr>
     <td><b>Widgets</b></td>
@@ -112,7 +112,7 @@ bb genui ask "Plan a two-day trip to Lisbon"
 - **Web lookups**, on by default and controlled by the plugin's *Web lookups* setting. They run on the BB server, never in the page: photo search on Wikimedia Commons (ImageSearch), the lead photo of a Wikipedia article a Map place names (en.wikipedia.org and Commons), place names to coordinates with Photon (Map), map tiles from OpenStreetMap, and https images a UI shows, fetched through a proxy that refuses private addresses. Each service sees your IP address and what is looked up (the search words, the article titles, the place names, the map area), never the rest of the thread. With the setting off, nothing is fetched and the components say so.
 - **Files.** Components read only the thread's workspace, its thread storage and `/tmp`.
 - **Size and GPU.** The 3D components bundle three.js, so the plugin's page code is about 1.6 MB (0.9 MB without them). A Scene or Shader holds a WebGL context only while it is near the screen, at most six at once; the others show their last frame as an image.
-- **Status board.** A report that should stay in view goes in the thread's side panel instead of a reply: the agent publishes it with the `show_board` tool (or `bb genui show-board <file>`), every block is checked first, and the *Status board* tab opens by itself. Each publish is kept as a version: an update adds one to the board that is there, `mode: "new"` starts another board, and the picker in the tab goes back to any of the last 30. Picks and Form answers on the board go into the thread's message like a reply's. `bb genui board` prints the current board's source. Every thread has one: the tab is always in the side panel and is the view a thread first opens on; after that the tab you picked stays, across visits and reloads. A new thread's agent makes its first board early in its first turn, and a thread from before is asked for one when its tab is first shown. From then on its agent keeps it current: before it ends a turn that moved the work, it publishes an update from its own work (kind `update`). Only an Ultrastatus request publishes kind `ultrastatus`, which checks every row again; the tab labels each version, says an update was not checked again and when the last Ultrastatus was, and a full history drops old updates before any Ultrastatus.
+- **Status board.** A report that should stay in view goes in the thread's side panel instead of a reply: the agent publishes it with the `show_board` tool (or `bb genui show-board <file>`), every block is checked first, and the *Status board* tab opens by itself. Each publish is kept as a version: an update adds one to the board that is there, `mode: "new"` starts another board, and the picker in the tab goes back to any of the last 30. Questions on the board are answered and sent like a reply's, naming the board version. `bb genui board` prints the current board's source. Every thread has one: the tab is always in the side panel and is the view a thread first opens on; after that the tab you picked stays, across visits and reloads. A new thread's agent makes its first board early in its first turn, and a thread from before is asked for one when its tab is first shown. From then on its agent keeps it current: before it ends a turn that moved the work, it publishes an update from its own work (kind `update`). Only an Ultrastatus request publishes kind `ultrastatus`, which checks every row again; the tab labels each version, says an update was not checked again and when the last Ultrastatus was, and a full history drops old updates before any Ultrastatus.
 - **Open questions.** A question the agent asked stays answerable until you write, also after CI results and other machine messages arrive below it; then it is shown again in a banner above the thread's message field, as the same block, so nothing has to be asked twice.
 - **Elsewhere.** `bb genui render` prints a thread's last reply with every UI turned into plain markdown, for the terminal or for tools that read BB's SDK. In BB, *Copy as markdown* beside a block's *Source* toggle copies the same text, with the values you changed.
 

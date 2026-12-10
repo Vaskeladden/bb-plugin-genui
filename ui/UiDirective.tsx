@@ -1,20 +1,25 @@
 // The `::ui{id="…"}` message directive renders UIs stored by the retired
 // show_ui tool, so replies written during the pilot keep rendering. New
 // replies write ```ui blocks instead (SlotFence).
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { useComposer, useRpc, useSdk, type PluginMessageDirectiveProps } from "@get-bb/plugin-sdk/app";
 import { compile } from "../core";
 import type { rpcContract } from "../server";
 import { useAnswerComposers } from "./answerSheet";
+import { holdGroup } from "./ballot";
 import { LiveUi, RenderFailure, type AnswerTarget } from "./LiveUi";
 import { useAssetLoader, useAudioLoader, useImageLoader, useLoadedData, useTextLoader } from "./useLoadedData";
-import { useReplyIndex, useSuperseded } from "./useSuperseded";
+import { useReplyIndex, useReplyWriting, useSuperseded } from "./useSuperseded";
 import { useMotionScope } from "./components/motion";
+import { useInNextMove } from "./nextMove";
+import { AnsweredBelow } from "./SlotFence";
+import { STORED_QUICK_ATTEMPTS, STORED_RETRY_MS, STORED_SLOW_RETRY_MS, storedIndex, storedStateKey } from "./storedUi";
 
 const UI_ID = /^[a-z0-9]{10}$/;
 
 export function UiDirective({ attributes, source, message, openWorkspaceFile }: PluginMessageDirectiveProps) {
   const id = attributes.id;
+  const inNextMove = useInNextMove(message.id, id ?? "");
   if (id === undefined || !UI_ID.test(id)) {
     return (
       <Notice>
@@ -22,9 +27,12 @@ export function UiDirective({ attributes, source, message, openWorkspaceFile }: 
       </Notice>
     );
   }
+  // Shown in "Your next move" above the message field: answered there, not twice.
+  if (inNextMove) return <AnsweredBelow />;
   return (
     <StoredUi
-      key={id}
+      // A row BB hands another reply starts over, never showing the one before.
+      key={`${message.id}:${id}`}
       id={id}
       threadId={message.threadId}
       messageId={message.id}
@@ -58,20 +66,31 @@ function StoredUi({
   const composer = useComposer();
   useAnswerComposers(useMemo(() => [composer], [composer]));
   const [load, setLoad] = useState<Load>({ status: "loading" });
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = true;
+    let retry: number | undefined;
     rpc.call("get_ui", { id }).then(
       ({ source }) => {
         if (live) setLoad({ status: "ready", source });
       },
       (cause: unknown) => {
-        if (live) setLoad({ status: "failed", message: cause instanceof Error ? cause.message : String(cause) });
+        if (!live) return;
+        // Tried on and on, slower once it is shown as failing.
+        const failing = attempt + 1 >= STORED_QUICK_ATTEMPTS;
+        if (failing) setLoad({ status: "failed", message: cause instanceof Error ? cause.message : String(cause) });
+        retry = window.setTimeout(() => setAttempt((count) => count + 1), failing ? STORED_SLOW_RETRY_MS : STORED_RETRY_MS);
       },
     );
     return () => {
       live = false;
+      window.clearTimeout(retry);
     };
-  }, [rpc, id]);
+  }, [rpc, id, attempt]);
+  // Until it is here, it may be a question: the reply's Send waits for it.
+  const missing = load.status !== "ready";
+  const failing = load.status === "failed";
+  useLayoutEffect(() => (missing ? holdGroup(`${threadId}\n${messageId}`, failing) : undefined), [missing, failing, threadId, messageId]);
   const source = load.status === "ready" ? load.source : "";
   const compiled = useMemo(() => compile(source), [source]);
   const reply = useReplyIndex(threadId, messageId);
@@ -80,21 +99,23 @@ function StoredUi({
       kind: "thread",
       threadId,
       messageId,
-      fence: 0,
+      fence: storedIndex(messageId, id),
       reply,
       send: async (text) => {
         await sdk.threads.send({ threadId, mode: "queue-if-active", input: [{ type: "text", text, mentions: [] }] });
       },
     }),
-    [sdk, threadId, messageId, reply],
+    [sdk, threadId, messageId, id, reply],
   );
-  // Files per reply: two replies can show the same stored UI.
-  const data = useLoadedData({ threadId }, compiled.program, `bb.genui.state:${id}@${messageId}`);
+  // Per reply: two replies (of any thread) can show the same stored UI, and each keeps its own files, picks and answer.
+  const stateKey = storedStateKey(id, messageId);
+  const data = useLoadedData({ threadId }, compiled.program, stateKey);
   const loadImage = useImageLoader({ threadId }, `bb.genui.state:${id}`);
-  const readText = useTextLoader({ threadId }, `bb.genui.state:${id}@${messageId}`);
+  const readText = useTextLoader({ threadId }, stateKey);
   const loadAudio = useAudioLoader({ threadId });
   const loadAsset = useAssetLoader({ threadId });
   const superseded = useSuperseded(threadId, messageId);
+  const writing = useReplyWriting(threadId, messageId);
   const motion = useMotionScope();
 
   switch (load.status) {
@@ -121,7 +142,7 @@ function StoredUi({
           program={compiled.program}
           compileDiagnostics={compiled.diagnostics}
           source={source}
-          stateKey={`bb.genui.state:${id}`}
+          stateKey={stateKey}
           data={data}
           answers={answers}
           openFile={openWorkspaceFile}
@@ -131,7 +152,8 @@ function StoredUi({
           loadAsset={loadAsset}
           superseded={superseded}
           threadId={threadId}
-          blockKey={`bb.genui.state:${id}`}
+          blockKey={stateKey}
+          writing={writing}
         />
       );
   }

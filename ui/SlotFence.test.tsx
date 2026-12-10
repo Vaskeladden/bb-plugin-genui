@@ -36,7 +36,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
   Markdown: ({ content }: { content: string }) => <p>{content}</p>,
   experimental_Icon: () => <span aria-hidden="true" />,
 }));
-vi.mock("./useSuperseded", () => ({ useSuperseded: () => false, useReplyIndex: () => null }));
+vi.mock("./useSuperseded", () => ({ useSuperseded: () => false, useReplyIndex: () => null, useReplyWriting: () => false }));
 
 let container: HTMLDivElement;
 let root: Root;
