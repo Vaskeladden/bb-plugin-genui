@@ -131,7 +131,7 @@ export interface Answers {
    */
   readonly target: "composer" | "gallery" | "direct" | "ballot";
   /** Stages `answer` as the answer to `question`, or withdraws it (null). With target "direct", sends it; resolves once sent (failures are shown, never thrown). */
-  stage(question: string, answer: { readonly text: string; readonly selection: Selection } | null): Promise<void>;
+  stage(question: string, answer: { readonly text: string; readonly selection: Selection; readonly order?: number } | null): Promise<void>;
 }
 
 export const AnswersContext = createContext<Answers | null>(null);
@@ -194,6 +194,9 @@ export const CardDepthContext = createContext(0);
  * title) to keep the box as small as it can be.
  */
 export const InNextMoveContext = createContext(false);
+
+/** The title of the nearest titled Card: what a questionnaire calls a question without a label of its own. Null outside one. */
+export const CardTitleContext = createContext<string | null>(null);
 
 /** True inside a Table cell, where Badges render as a status dot plus text. */
 export const InTableContext = createContext(false);

@@ -6,6 +6,7 @@ import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { readTasks, type TaskStep } from "../../core/tasks";
 import { useContext } from "react";
+import { titleIds } from "../../core/ballot";
 import { useBallot } from "../ballot";
 import { NodeKeyContext, useUiRuntime } from "../runtime";
 import type { Props } from "../values";
@@ -50,10 +51,11 @@ export function DoThis({ props }: { props: Props }) {
   const tasks = readTasks(props.tasks);
   if (tasks.length === 0) return <QuietLine icon="ListTodo">Nothing to do.</QuietLine>;
   const ticked = ballot?.picks.done[key] ?? [];
-  const toggle = (index: number) =>
+  const ids = titleIds(tasks);
+  const toggle = (id: string) =>
     ballot?.update((picks) => {
       const done = picks.done[key] ?? [];
-      const next = done.includes(index) ? done.filter((item) => item !== index) : [...done, index];
+      const next = done.includes(id) ? done.filter((item) => item !== id) : [...done, id];
       return { ...picks, done: { ...picks.done, [key]: next } };
     });
   const label = ballot?.words.doThis ?? "Do this";
@@ -62,7 +64,7 @@ export function DoThis({ props }: { props: Props }) {
       <span className={GROUP_LABEL}>{label}</span>
       <ol className="-mx-1.5 m-0 flex min-w-0 list-none flex-col p-0">
         {tasks.map((task, index) => {
-          const checked = ticked.includes(index);
+          const checked = ticked.includes(ids[index]!);
           return (
             <li key={index} className="flex min-w-0 flex-col">
               <button
@@ -72,7 +74,7 @@ export function DoThis({ props }: { props: Props }) {
                 aria-label={task.title}
                 // Not in a fieldset, so a sent questionnaire says so itself.
                 disabled={ballot === null || ballot.locked}
-                onClick={() => toggle(index)}
+                onClick={() => toggle(ids[index]!)}
                 className={cn(ROW, FOCUS_RING)}
               >
                 <Mark checked={checked} square />

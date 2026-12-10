@@ -110,7 +110,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
     useBbContext: () => ({ projectId: null, threadId: bb.state.focusedThread }),
   };
 });
-vi.mock("./useSuperseded", () => ({ useSuperseded: () => null, useReplyIndex: () => null }));
+vi.mock("./useSuperseded", () => ({ useSuperseded: () => null, useReplyIndex: () => null, useReplyWriting: () => false }));
 /** The thread card another plugin provides (ThreadCard.test.tsx covers it). */
 vi.mock("./ThreadCard", () => ({ ThreadCard: ({ threadId }: { threadId: string }) => <aside data-thread-card="">card of {threadId}</aside> }));
 

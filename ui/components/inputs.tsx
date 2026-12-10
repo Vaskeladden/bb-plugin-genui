@@ -6,8 +6,20 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { cn } from "@/lib/utils";
 import { InFormContext, useBallot, type BallotApi } from "../ballot";
 import { buttonAnswer, recommendedButton } from "../../core/ballot";
+import { isButtonQuestion } from "../../core/buttons";
 import { resolveIconName } from "../icons";
-import { CardDepthContext, InNextMoveContext, NodeKeyContext, questionClosed, sentFor, useAnswers, useUiRuntime } from "../runtime";
+import {
+  AnswersContext,
+  CardDepthContext,
+  CardTitleContext,
+  InNextMoveContext,
+  NodeKeyContext,
+  questionClosed,
+  sentFor,
+  SuggestionAnswersContext,
+  useAnswers,
+  useUiRuntime,
+} from "../runtime";
 import {
   finiteNumber,
   formatNumber,
@@ -23,7 +35,7 @@ import { ACTION_GLYPHS, actionIntent, sendEffect } from "./action-logic";
 import { CheckMark, ErrorLine } from "./display";
 // fields.tsx imports this module's field styles; Radio is only used at render time, so the cycle is safe.
 import { Radio } from "./fields";
-import { ChoiceList, otherChoice, withoutOther, type Option } from "./questionnaire";
+import { ChoiceList, otherChoice, OtherField, withoutOther, type Option } from "./questionnaire";
 import { reducedMotion, useEntrance, type Entrance } from "./motion";
 
 export const FOCUS_RING =
@@ -214,6 +226,9 @@ export function Input({ props }: { props: Props }) {
   );
 }
 
+/** A questionnaire lists a single choice of up to this many options; a longer one stays a dropdown. */
+const LISTED_MAX_OPTIONS = 8;
+
 /** A native dropdown dressed as a field; option values are positions, so any scalar round-trips. */
 export function Select({ props }: { props: Props }) {
   const { setValue } = useUiRuntime();
@@ -225,7 +240,11 @@ export function Select({ props }: { props: Props }) {
   const options = list(props.options).filter(isScalar);
   const selected = options.findIndex((option) => option === binding.value);
   // A questionnaire lists a single choice, with the recommendation and "Other".
-  if (asked !== null) return <Radio props={props} />;
+  if (asked !== null && options.length <= LISTED_MAX_OPTIONS) return <Radio props={props} />;
+  const question = `field:${binding.name}`;
+  const other = asked === null ? null : otherChoice(asked, question);
+  const otherPicked = other?.value != null;
+  const start = asked?.initial[binding.name];
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
       {label === null ? null : (
@@ -236,12 +255,19 @@ export function Select({ props }: { props: Props }) {
       <div className="relative min-w-0">
         <select
           id={id}
-          value={selected < 0 ? "" : String(selected)}
+          value={otherPicked ? "other" : selected < 0 ? "" : String(selected)}
           aria-label={label === null ? binding.name : undefined}
-          onChange={(event) => setValue(binding.name, options[Number(event.currentTarget.value)] ?? null)}
-          className={cn(FIELD, "cursor-pointer appearance-none truncate pl-2.5 pr-8", selected < 0 && "text-muted-foreground")}
+          onChange={(event) => {
+            if (event.currentTarget.value === "other") {
+              other?.onPick();
+              return;
+            }
+            setValue(binding.name, options[Number(event.currentTarget.value)] ?? null);
+            asked?.update((picks) => withoutOther(picks, question));
+          }}
+          className={cn(FIELD, "cursor-pointer appearance-none truncate pl-2.5 pr-8", selected < 0 && !otherPicked && "text-muted-foreground")}
         >
-          {selected < 0 ? (
+          {selected < 0 && !otherPicked ? (
             <option value="" disabled>
               Choose…
             </option>
@@ -250,8 +276,10 @@ export function Select({ props }: { props: Props }) {
             // Options are positional; the same value may repeat.
             <option key={index} value={index}>
               {option === null ? "None" : String(option)}
+              {asked !== null && option === start && start !== "" && start !== null ? ` (${asked.words.recommendedPill})` : ""}
             </option>
           ))}
+          {asked === null ? null : <option value="other">{asked.words.other}</option>}
         </select>
         <Icon
           name="ChevronDown"
@@ -259,6 +287,7 @@ export function Select({ props }: { props: Props }) {
           className="pointer-events-none absolute right-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
         />
       </div>
+      {other !== null && otherPicked ? <OtherField other={other} /> : null}
     </div>
   );
 }
@@ -675,11 +704,25 @@ function answerTexts(props: Props): string[] {
  */
 export function ButtonGroup(props: { buttons: readonly GroupedButton[]; question?: string }) {
   const ballot = useBallot();
-  // In a block that asks, choices are a question answered with the Send, not a pick that goes at once.
-  return ballot !== null && props.buttons.some((button) => buttonAnswer(button.props) !== null) ? (
-    <AskedButtons {...props} ballot={ballot} />
-  ) : (
+  const inForm = useContext(InFormContext);
+  const suggestions = useContext(SuggestionAnswersContext);
+  // In a block that asks, choices are a question answered with the Send; a
+  // component's own action buttons (`question`) and Send buttons beside the
+  // questionnaire stay suggestions for the message field.
+  if (
+    ballot !== null &&
+    props.question === undefined &&
+    isButtonQuestion(props.buttons, inForm) &&
+    props.buttons.some((button) => buttonAnswer(button.props) !== null)
+  ) {
+    return <AskedButtons {...props} ballot={ballot} />;
+  }
+  return suggestions === null ? (
     <StagedButtons {...props} />
+  ) : (
+    <AnswersContext value={suggestions}>
+      <StagedButtons {...props} />
+    </AnswersContext>
   );
 }
 
@@ -688,9 +731,10 @@ export function ButtonGroup(props: { buttons: readonly GroupedButton[]; question
  * single choice, the primary one preselected as the recommendation, with
  * "Other"; links and copies stay buttons under it.
  */
-function AskedButtons({ buttons, question: given, ballot }: { buttons: readonly GroupedButton[]; question?: string; ballot: BallotApi }) {
+function AskedButtons({ buttons, ballot }: { buttons: readonly GroupedButton[]; ballot: BallotApi }) {
   const { run } = useUiRuntime();
-  const question = given ?? `buttons:${buttons[0]?.key ?? ""}`;
+  const title = useContext(CardTitleContext);
+  const question = `buttons:${buttons[0]?.key ?? ""}`;
   const choices = buttons.filter((button) => buttonAnswer(button.props) !== null);
   const rest = buttons.filter((button) => buttonAnswer(button.props) === null);
   const recommended = recommendedButton(choices);
@@ -716,7 +760,7 @@ function AskedButtons({ buttons, question: given, ballot }: { buttons: readonly 
   });
   return (
     <div data-button-group="" data-genui-question={question} className="flex min-w-0 flex-col gap-2">
-      <ChoiceList label={null} options={options} other={otherChoice(ballot, question)} />
+      <ChoiceList label={null} name={title ?? ballot.words.choice} options={options} other={otherChoice(ballot, question)} />
       {rest.length === 0 ? null : (
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           {rest.map((button) => (

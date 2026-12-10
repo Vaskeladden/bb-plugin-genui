@@ -8,7 +8,7 @@ import type { rpcContract } from "../server";
 import { useAnswerComposers } from "./answerSheet";
 import { LiveUi, RenderFailure, type AnswerTarget } from "./LiveUi";
 import { useAssetLoader, useAudioLoader, useImageLoader, useLoadedData, useTextLoader } from "./useLoadedData";
-import { useReplyIndex, useSuperseded } from "./useSuperseded";
+import { useReplyIndex, useReplyWriting, useSuperseded } from "./useSuperseded";
 import { useMotionScope } from "./components/motion";
 
 const UI_ID = /^[a-z0-9]{10}$/;
@@ -24,7 +24,8 @@ export function UiDirective({ attributes, source, message, openWorkspaceFile }: 
   }
   return (
     <StoredUi
-      key={id}
+      // A row BB hands another reply starts over, never showing the one before.
+      key={`${message.id}:${id}`}
       id={id}
       threadId={message.threadId}
       messageId={message.id}
@@ -88,13 +89,15 @@ function StoredUi({
     }),
     [sdk, threadId, messageId, reply],
   );
-  // Files per reply: two replies can show the same stored UI.
-  const data = useLoadedData({ threadId }, compiled.program, `bb.genui.state:${id}@${messageId}`);
+  // Per reply: two replies (of any thread) can show the same stored UI, and each keeps its own files, picks and answer.
+  const stateKey = `bb.genui.state:${id}@${messageId}`;
+  const data = useLoadedData({ threadId }, compiled.program, stateKey);
   const loadImage = useImageLoader({ threadId }, `bb.genui.state:${id}`);
-  const readText = useTextLoader({ threadId }, `bb.genui.state:${id}@${messageId}`);
+  const readText = useTextLoader({ threadId }, stateKey);
   const loadAudio = useAudioLoader({ threadId });
   const loadAsset = useAssetLoader({ threadId });
   const superseded = useSuperseded(threadId, messageId);
+  const writing = useReplyWriting(threadId, messageId);
   const motion = useMotionScope();
 
   switch (load.status) {
@@ -121,7 +124,7 @@ function StoredUi({
           program={compiled.program}
           compileDiagnostics={compiled.diagnostics}
           source={source}
-          stateKey={`bb.genui.state:${id}`}
+          stateKey={stateKey}
           data={data}
           answers={answers}
           openFile={openWorkspaceFile}
@@ -131,7 +134,8 @@ function StoredUi({
           loadAsset={loadAsset}
           superseded={superseded}
           threadId={threadId}
-          blockKey={`bb.genui.state:${id}`}
+          blockKey={stateKey}
+          writing={writing}
         />
       );
   }

@@ -43,11 +43,13 @@ function subscribe(listener: () => void): () => void {
 
 /** What a block that is not stored (the gallery) picked and sent. */
 const memory = new Map<string, string>();
+/** Keys storage refused (full, or blocked): the page's copy is the true one. */
+const unsaved = new Set<string>();
 /** Parsed once per stored text, so a snapshot keeps its identity until it changes. */
 const parsed = new Map<string, { readonly raw: string; readonly value: unknown }>();
 
 function readRaw(key: string, persist: boolean): string | null {
-  if (!persist) return memory.get(key) ?? null;
+  if (!persist || unsaved.has(key)) return memory.get(key) ?? null;
   try {
     return localStorage.getItem(key);
   } catch {
@@ -61,8 +63,10 @@ function write(key: string, persist: boolean, value: unknown): void {
   if (persist) {
     try {
       localStorage.setItem(key, raw);
+      unsaved.delete(key);
     } catch {
       // Storage full or blocked: it still holds for this page.
+      unsaved.add(key);
     }
   }
   changed();
@@ -109,6 +113,23 @@ export function useBlockBallot(block: string, persist: boolean): { picks: Picks;
 
 export function markSent(block: string, persist: boolean, text: string): void {
   write(sentKey(block), persist, { text });
+}
+
+// ---------------------------------------------------------------------------
+// State the user changed, per block
+
+const acceptState = (stored: unknown): Readonly<Record<string, Value>> =>
+  // fromEntries defines own properties, so a `__proto__` state name stays data.
+  isRecord(stored) ? Object.fromEntries(Object.entries(stored as Record<string, Value>)) : {};
+
+/**
+ * The `$state` values the user changed in a block, and how to change one. Both
+ * views of a block (the reply's and Your next move's) read the same ones.
+ */
+export function useBlockState(block: string): { changed: Readonly<Record<string, Value>>; change(name: string, value: Value): void } {
+  const changed = useSyncExternalStore(subscribe, () => read(block, true, acceptState));
+  const change = useCallback((name: string, value: Value) => write(block, true, { ...read(block, true, acceptState), [name]: value }), [block]);
+  return { changed, change };
 }
 
 // ---------------------------------------------------------------------------
@@ -164,4 +185,55 @@ export function register(group: string, mount: symbol, block: BallotBlock): () =
 /** The asking blocks of a group, in reply order. */
 export function useBallotGroup(group: string): readonly BallotBlock[] {
   return useSyncExternalStore(subscribe, () => listed.get(group) ?? NONE);
+}
+
+// ---------------------------------------------------------------------------
+// The one message a group is posting
+
+const posting = new Set<string>();
+
+/** Claims the group's Send: false while another of its Sends is already posting. */
+export function startSend(group: string): boolean {
+  if (posting.has(group)) return false;
+  posting.add(group);
+  changed();
+  return true;
+}
+
+export function endSend(group: string): void {
+  posting.delete(group);
+  changed();
+}
+
+export function useSending(group: string): boolean {
+  return useSyncExternalStore(subscribe, () => posting.has(group));
+}
+
+// ---------------------------------------------------------------------------
+// Whether a thread's agent runs
+
+const running = new Set<string>();
+
+/**
+ * Takes down what the composers on screen say. Kept here so a block only
+ * renders again when it changes, not on every keystroke in a composer.
+ */
+export function reportRunning(composers: readonly { readonly scope: { readonly kind: string; readonly threadId?: string }; readonly isRunning?: boolean }[]): void {
+  const reported = new Map<string, boolean>();
+  for (const { scope, isRunning } of composers) {
+    if (scope.kind !== "thread" || scope.threadId === undefined) continue;
+    reported.set(scope.threadId, (reported.get(scope.threadId) ?? false) || isRunning === true);
+  }
+  let differs = false;
+  for (const [thread, now] of reported) {
+    if (running.has(thread) === now) continue;
+    differs = true;
+    if (now) running.add(thread);
+    else running.delete(thread);
+  }
+  if (differs) changed();
+}
+
+export function useThreadRunning(threadId: string): boolean {
+  return useSyncExternalStore(subscribe, () => running.has(threadId));
 }

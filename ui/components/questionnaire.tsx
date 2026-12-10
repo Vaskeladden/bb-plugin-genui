@@ -2,13 +2,13 @@
 // and several-choice lists (with the Recommended pill and "Other"), and the
 // one Send under it. The state is in ui/ballot.ts, the message in
 // core/ballot.ts.
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { toast } from "sonner";
 import { Button as BaseButton } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { ballotMessage } from "../../core/ballot";
-import { markSent, useBallot, useBallotGroup, type BallotApi, type BallotBlock } from "../ballot";
+import { endSend, markSent, startSend, useBallot, useBallotGroup, useSending, type BallotApi, type BallotBlock } from "../ballot";
 import { TONE_PILL } from "../values";
 import { CheckMark } from "./display";
 import { CAPTION, FIELD, FOCUS_RING } from "./inputs";
@@ -80,6 +80,23 @@ export function withoutOther<T extends { readonly other: Readonly<Record<string,
 
 const ARROWS: Readonly<Record<string, number>> = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 };
 
+/** The text of a picked "Other". */
+export function OtherField({ other, className, ref }: { other: OtherChoice; className?: string; ref?: Ref<HTMLInputElement> }) {
+  const ballot = useBallot();
+  return (
+    <input
+      ref={ref}
+      type="text"
+      value={other.value ?? ""}
+      disabled={ballot?.locked}
+      placeholder={ballot?.words.otherPlaceholder}
+      aria-label={ballot?.words.other}
+      onChange={(event) => other.onType(event.currentTarget.value)}
+      className={cn(FIELD, "h-10 px-2.5 placeholder:text-subtle-foreground", className)}
+    />
+  );
+}
+
 /** The "Other" row and its text field, focused when the row is picked. */
 export function OtherRow({ other, multiple = false, tabIndex }: { other: OtherChoice; multiple?: boolean; tabIndex?: number }) {
   const ballot = useBallot();
@@ -90,7 +107,6 @@ export function OtherRow({ other, multiple = false, tabIndex }: { other: OtherCh
     if (picked && focus.current) field.current?.focus();
     focus.current = false;
   }, [picked]);
-  const words = ballot?.words;
   return (
     <div className="flex min-w-0 flex-col">
       <button
@@ -107,20 +123,9 @@ export function OtherRow({ other, multiple = false, tabIndex }: { other: OtherCh
         className={cn(ROW, FOCUS_RING)}
       >
         <Mark checked={picked} square={multiple} />
-        <span className="min-w-0">{words?.other}</span>
+        <span className="min-w-0">{ballot?.words.other}</span>
       </button>
-      {picked ? (
-        <input
-          ref={field}
-          type="text"
-          value={other.value ?? ""}
-          disabled={ballot?.locked}
-          placeholder={words?.otherPlaceholder}
-          aria-label={words?.other}
-          onChange={(event) => other.onType(event.currentTarget.value)}
-          className={cn(FIELD, "ml-[2.125rem] h-10 w-[calc(100%-2.125rem)] px-2.5 placeholder:text-subtle-foreground")}
-        />
-      ) : null}
+      {picked ? <OtherField ref={field} other={other} className="ml-[2.125rem] mr-1.5 w-[calc(100%-2.5rem)]" /> : null}
     </div>
   );
 }
@@ -128,11 +133,14 @@ export function OtherRow({ other, multiple = false, tabIndex }: { other: OtherCh
 /** A question's options as tappable rows: radios, or boxes when several may be picked. */
 export function ChoiceList({
   label,
+  name,
   options,
   multiple = false,
   other,
 }: {
   label: string | null;
+  /** The question, for a list that shows no label of its own. */
+  name?: string;
   options: readonly Option[];
   multiple?: boolean;
   other?: OtherChoice | null;
@@ -159,7 +167,7 @@ export function ChoiceList({
       <div
         ref={group}
         role={multiple ? "group" : "radiogroup"}
-        aria-label={label ?? undefined}
+        aria-label={label ?? name}
         onKeyDown={multiple ? undefined : onKeyDown}
         className="-mx-1.5 flex min-w-0 flex-col"
       >
@@ -207,21 +215,23 @@ function messageOf(blocks: readonly BallotBlock[]): string {
  */
 export function BallotSend({ group }: { group: string }) {
   const blocks = useBallotGroup(group);
-  const [sending, setSending] = useState(false);
-  const busy = useRef(false);
+  // Shared by every Send of the group (the reply's and the box's): one message.
+  const sending = useSending(group);
   const first = blocks[0];
   if (first === undefined) return null;
   const { words } = first;
   const gallery = first.send === null;
   const sent = blocks.find((block) => block.sent !== null)?.sent ?? null;
+  const done = sent !== null;
   // The thread moved on without an answer: nothing left to send.
   if (sent === null && blocks.every((block) => block.superseded)) return null;
   const answered = blocks.some((block) => block.ballot.answered);
+  // A later block of a reply still being written is not on screen yet: nothing goes until it is finished.
   const streaming = blocks.some((block) => block.streaming);
+  const blank = blocks.some((block) => block.ballot.blank);
+  const why = done ? null : blank ? words.writeOther : !answered ? words.nothingPicked : streaming ? words.stillWriting : null;
   const send = async () => {
-    if (busy.current) return;
-    busy.current = true;
-    setSending(true);
+    if (!startSend(group)) return;
     const message = messageOf(blocks);
     try {
       await first.send?.(message);
@@ -229,11 +239,9 @@ export function BallotSend({ group }: { group: string }) {
     } catch (cause) {
       toast.error(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      busy.current = false;
-      setSending(false);
+      endSend(group);
     }
   };
-  const done = sent !== null;
   const preview = gallery && !done ? messageOf(blocks) : null;
   return (
     <div data-genui-send="" className="flex min-w-0 flex-col gap-2">
@@ -249,11 +257,11 @@ export function BallotSend({ group }: { group: string }) {
         </div>
       )}
       <div className="flex min-w-0 items-center justify-end gap-3">
-        {done || answered ? null : <span className={cn(CAPTION, "min-w-0 flex-1")}>{words.nothingPicked}</span>}
+        {why === null ? null : <span className={cn(CAPTION, "min-w-0 flex-1")}>{why}</span>}
         <BaseButton
           type="button"
           size="sm"
-          disabled={done || sending || streaming || !answered}
+          disabled={done || sending || streaming || blank || !answered}
           aria-busy={sending || undefined}
           onClick={() => void send()}
           className="h-10 w-fit min-w-24 shrink-0 gap-1.5 px-5 text-[13px] font-semibold"

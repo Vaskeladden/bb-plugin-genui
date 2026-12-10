@@ -1,10 +1,12 @@
 import { useContext, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { drawsAlone, oncePerCause } from "../../core/buttons";
 import { sameCaption, sourceCaption } from "../../core/source";
 import type { UiNode } from "../../core/types";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
-import { oncePerCause, RenderNode, RenderNodes } from "../render";
-import { CardDepthContext, InNextMoveContext } from "../runtime";
+import { InFormContext, useBallot } from "../ballot";
+import { RenderNode, RenderNodes } from "../render";
+import { CardDepthContext, CardTitleContext, InNextMoveContext } from "../runtime";
 import { finiteNumber, list, nodes, optionalText, text, type Props } from "../values";
 import { RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight, type Entrance } from "./motion";
 import { SourceLine } from "./source";
@@ -40,7 +42,13 @@ export function Card({ props }: { props: Props }) {
   const rise = useEntrance<HTMLElement>(FRAME);
   const { outer, inner } = useSmoothHeight<HTMLElement, HTMLDivElement>();
   const title = optionalText(props.title);
-  const children = <RenderNodes nodes={nodes(props.children)} />;
+  const above = useContext(CardTitleContext);
+  // What a question inside is called: this Card's title, else the one around it.
+  const children = (
+    <CardTitleContext value={title?.trim() || above}>
+      <RenderNodes nodes={nodes(props.children)} />
+    </CardTitleContext>
+  );
   if (depth > 0) {
     return (
       <CardDepthContext value={depth + 1}>
@@ -126,7 +134,7 @@ export function Row({ props }: { props: Props }) {
   }
   // A row of buttons is one set of choices: grouped, it folds into a single
   // "sent" line once answered instead of one per button.
-  if (children.length > 0 && children.every((child) => child.type === "Button")) {
+  if (children.length > 0 && !drawsAlone("Row", children, false)) {
     return <RenderNodes nodes={children} />;
   }
   return (
@@ -167,7 +175,11 @@ export function Grid({ props }: { props: Props }) {
   const children = oncePerCause(nodes(props.children));
   const requested = finiteNumber(props.columns);
   const columns = requested === null ? null : Math.min(6, Math.max(1, Math.round(requested)));
+  const ballot = useBallot();
+  const inForm = useContext(InFormContext);
   if (children.length === 0) return null;
+  // In a questionnaire a grid of choices is one question, listed like any other.
+  if (ballot !== null && !drawsAlone("Grid", children, inForm)) return <RenderNodes nodes={children} />;
   const template =
     columns === null
       ? "repeat(auto-fit,minmax(min(10rem,100%),1fr))"

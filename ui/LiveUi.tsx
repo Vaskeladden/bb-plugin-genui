@@ -11,7 +11,7 @@ import { ballotText } from "../core/ballotText";
 import { asksQuestion } from "../core/questions";
 import type { Action, Diagnostic, Value } from "../core/types";
 import { GALLERY_SHEET, sheetFor, useBlockAnswers, type Selection, type SentAnswer, type SheetEntry } from "./answerSheet";
-import { BallotContext, register, SendOutsideContext, useBlockBallot, useBallotGroup, type BallotApi } from "./ballot";
+import { BallotContext, register, SendOutsideContext, useBlockBallot, useBlockState, useBallotGroup, useSending, type BallotApi } from "./ballot";
 import {
   DiagnosticList,
   exampleTitle,
@@ -58,19 +58,6 @@ export type AnswerTarget =
     }
   | { readonly kind: "gallery" };
 
-/** Values the user changed earlier for this UI, from localStorage. */
-function readStoredValues(storageKey: string): Record<string, Value> {
-  try {
-    const raw = localStorage.getItem(storageKey);
-    const saved: unknown = raw === null ? null : JSON.parse(raw);
-    if (typeof saved !== "object" || saved === null || Array.isArray(saved)) return {};
-    // fromEntries defines own properties, so a `__proto__` state name stays data.
-    return Object.fromEntries(Object.entries(saved as Record<string, Value>));
-  } catch {
-    return {};
-  }
-}
-
 export function LiveUi({
   program,
   compileDiagnostics,
@@ -88,6 +75,7 @@ export function LiveUi({
   blockKey,
   gallery,
   streaming = false,
+  writing = false,
 }: {
   program: Program;
   compileDiagnostics: readonly Diagnostic[];
@@ -112,12 +100,15 @@ export function LiveUi({
   gallery?: GalleryExample;
   /** The reply is still writing this block: what mounts fades at the stream's pace (motion.ts). */
   streaming?: boolean;
+  /** The reply holding this block may still be growing (a later block of it too): its Send waits. */
+  writing?: boolean;
 }) {
   // State is the program's initial values overlaid with what the user changed.
   // Keeping the two apart lets a still-streaming program add state variables
   // without resetting the ones the user already moved.
   const initial = useMemo(() => initialState(program, data), [program, data]);
-  const [changed, setChanged] = useState(() => readStoredValues(stateKey));
+  // Read from the shared store: the reply's view and the box's change the same values.
+  const { changed, change } = useBlockState(stateKey);
   const state = useMemo(
     () =>
       Object.fromEntries(
@@ -128,22 +119,12 @@ export function LiveUi({
       ),
     [initial, changed],
   );
-  const restored = useRef(changed);
-  useEffect(() => {
-    if (changed === restored.current) return;
-    try {
-      localStorage.setItem(stateKey, JSON.stringify(changed));
-    } catch {
-      // Storage full or unavailable: the UI keeps working, it just won't persist.
-    }
-  }, [stateKey, changed]);
-
   const navigate = useBbNavigate();
   const setValue = useCallback(
     (name: string, value: Value) => {
-      if (Object.hasOwn(initial, name)) setChanged((previous) => ({ ...previous, [name]: value }));
+      if (Object.hasOwn(initial, name)) change(name, value);
     },
-    [initial],
+    [initial, change],
   );
 
   const runAction = useCallback(
@@ -192,6 +173,10 @@ export function LiveUi({
   const earlier = useBlockAnswers(sheet, stateKey).sent;
   const sent = !asking ? null : (own.sent ?? earlier?.map((answer) => answer.text).join("\n") ?? null);
   const locked = asking && (superseded === true || sent !== null);
+  // This block's part of the reply's Send.
+  const group = target.kind === "thread" ? `${target.threadId}\n${target.messageId}` : `gallery\n${stateKey}`;
+  // While its message is on the way, a change would be left out of it.
+  const sending = useSending(group);
 
   const runtime = useMemo<UiRuntime>(
     () => ({
@@ -230,13 +215,11 @@ export function LiveUi({
   const lang = useMemo(() => ballotLang(roots), [roots]);
   const words = ballotText(lang);
   const ballot = useMemo<BallotApi | null>(
-    () => (asking ? { picks: own.picks, update: own.update, locked, words, initial } : null),
-    [asking, own.picks, own.update, locked, words, initial],
+    () => (asking ? { picks: own.picks, update: own.update, locked: locked || sending, words, initial } : null),
+    [asking, own.picks, own.update, locked, sending, words, initial],
   );
   const answers = useMemo<Answers>(() => (ballot === null ? composed : ballotAnswers(ballot, sent !== null)), [ballot, composed, sent]);
 
-  // This block's part of the reply's Send.
-  const group = target.kind === "thread" ? `${target.threadId}\n${target.messageId}` : `gallery\n${stateKey}`;
   const fence = target.kind === "thread" ? target.fence : 0;
   const send = target.kind === "thread" ? target.send : null;
   const origin = target.kind === "thread" ? (target.origin ?? null) : null;
@@ -249,14 +232,14 @@ export function LiveUi({
       fence,
       ballot: JSON.parse(collected),
       words,
-      streaming,
+      streaming: streaming || writing,
       superseded: superseded === true,
       sent,
       persist,
       origin,
       send,
     });
-  }, [group, mount, collected, stateKey, fence, words, streaming, superseded, sent, persist, origin, send]);
+  }, [group, mount, collected, stateKey, fence, words, streaming, writing, superseded, sent, persist, origin, send]);
   // Memoized elements let React skip the tree when only a parent re-renders.
   const tree = useMemo(() => <RenderNodes nodes={roots} isolate />, [roots]);
   // Built only when the user copies: the block as it reads now, with the photos
@@ -335,7 +318,9 @@ function ReplySend({ group, block }: { group: string; block: string }) {
  */
 function ballotAnswers(ballot: BallotApi, sent: boolean): Answers {
   const picks = Object.entries(ballot.picks.choices);
-  const staged = new Map(picks.map(([question, pick]) => [question, { question, text: pick.text, selection: pick.selection } as SheetEntry]));
+  const staged = new Map(
+    picks.map(([question, pick]) => [question, { question, text: pick.text, selection: pick.selection, position: pick.order ?? 0 } as SheetEntry]),
+  );
   return {
     target: "ballot",
     staged,
@@ -344,7 +329,7 @@ function ballotAnswers(ballot: BallotApi, sent: boolean): Answers {
       ballot.update((current) => {
         const choices = { ...current.choices };
         if (answer === null) delete choices[question];
-        else choices[question] = { text: answer.text, selection: answer.selection === false ? true : answer.selection };
+        else choices[question] = { text: answer.text, selection: answer.selection === false ? true : answer.selection, order: answer.order };
         return { ...current, choices };
       });
     },

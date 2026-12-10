@@ -7,7 +7,7 @@
 // stands, the code at its line with the column underlined, the fix (a diff
 // where the tool gave edits) and its rule's docs; "Fix this" and "Fix all"
 // put the work still to fix in the user's message. Long reports page in.
-import { useContext, useMemo, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, type ReactNode } from "react";
 import { Markdown, UrlLink } from "@get-bb/plugin-sdk/app";
 import { Button as BaseButton } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -204,12 +204,15 @@ function Summary({
 // ---------------------------------------------------------------------------
 // Asking for a fix
 
+/** A finding's place in the list as it is grouped now (1 first; "Fix all", above them, is 0). */
+const FindingOrderContext = createContext<ReadonlyMap<Finding, number>>(new Map());
+
 /**
  * A toggle that puts `message` in the user's message (its own question:
  * press again to take it out); it reads "Sent" once sent. Like a link, it
  * stays usable in an older reply.
  */
-function SendButton({ message, label, icon, primary = false }: { message: string; label: string; icon: string; primary?: boolean }) {
+function SendButton({ message, label, icon, order = 0, primary = false }: { message: string; label: string; icon: string; order?: number; primary?: boolean }) {
   const { staged, sent, target, stage } = useAnswers();
   const question = `${useContext(NodeKeyContext)}/${propsKey(message)}`;
   const answered = sentFor(sent, question, (text) => text === message) !== null;
@@ -223,7 +226,7 @@ function SendButton({ message, label, icon, primary = false }: { message: string
         variant={primary && !pressed ? "default" : "outline"}
         data-genui-question={question}
         aria-pressed={target === "direct" ? undefined : pressed}
-        onClick={() => void stage(question, pressed ? null : { text: message, selection: true })}
+        onClick={() => void stage(question, pressed ? null : { text: message, selection: true, order })}
         className={cn(
           "h-7 w-fit max-w-full gap-1.5 px-2.5 text-xs",
           (!primary || pressed) && "bg-background text-foreground",
@@ -280,6 +283,7 @@ function FixView({ finding, path, file }: { finding: Finding; path: string; file
 function FindingBody({ finding, scale }: { finding: Finding; scale: SeverityScale }) {
   const { run } = useUiRuntime();
   const shownPath = useShownPath();
+  const order = useContext(FindingOrderContext).get(finding) ?? 0;
   const file = useFileText(finding.file !== null && finding.line !== null ? finding.file : null);
   const shown = finding.file === null ? null : shownPath(finding.file);
   const location = shown === null ? null : `${shown}${finding.line === null ? "" : `:${finding.line}${finding.column === null ? "" : `:${finding.column}`}`}`;
@@ -344,7 +348,7 @@ function FindingBody({ finding, scale }: { finding: Finding; scale: SeverityScal
       <FixView finding={finding} path={shown ?? "file"} file={file} />
       {needsFix(finding) ? (
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <SendButton message={fixThisMessage(finding, shown)} label="Fix this" icon="EditFile" />
+          <SendButton message={fixThisMessage(finding, shown)} label="Fix this" icon="EditFile" order={order} />
         </div>
       ) : null}
     </div>
@@ -621,6 +625,19 @@ export function Findings({ props }: { props: Props }) {
     [listed, groupMode],
   );
   const [evidenceOpen, setEvidenceOpen] = usePersistedState<boolean>(`${id}:findings-evidence`, false, (stored) => (typeof stored === "boolean" ? stored : null));
+  const orderOf = useMemo(() => new Map(groups.flatMap((group) => group.findings).map((item, index) => [item, index + 1])), [groups]);
+  // Regrouped after a pick in a questionnaire: its message follows the list as it stands.
+  const { staged, target, stage } = useAnswers();
+  const nodeKey = useContext(NodeKeyContext);
+  useEffect(() => {
+    if (target !== "ballot") return;
+    for (const [item, order] of orderOf) {
+      const shown = item.file === null ? null : displayPath(item.file, paths.root, paths.common);
+      const question = `${nodeKey}/${propsKey(fixThisMessage(item, shown))}`;
+      const picked = staged.get(question);
+      if (picked !== undefined && picked.position !== order) void stage(question, { text: picked.text, selection: picked.selection, order });
+    }
+  }, [orderOf, paths, nodeKey, staged, target, stage]);
 
   if (!result.ok) return <ErrorLine message={result.error} />;
   const report = result.report;
@@ -667,6 +684,7 @@ export function Findings({ props }: { props: Props }) {
   return (
     <ReportFrame depth={depth} label={heading}>
       <CardDepthContext value={depth + 1}>
+        <FindingOrderContext value={orderOf}>
         <ReportPathsContext value={paths}>
           <div className="flex min-w-0 flex-col gap-3">
             <Summary findings={findings} scale={scale} heading={heading} caption={caption} verdict={verdict} />
@@ -741,6 +759,7 @@ export function Findings({ props }: { props: Props }) {
             )}
           </div>
         </ReportPathsContext>
+        </FindingOrderContext>
       </CardDepthContext>
     </ReportFrame>
   );

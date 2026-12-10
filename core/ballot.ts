@@ -4,6 +4,7 @@
 // Decision and each run of choice Buttons. Read from the evaluated tree plus
 // what the user picked outside `$state` (Picks), so hidden tabs count too.
 import { ballotText, type BallotText, type Lang } from "./ballotText";
+import { drawsAlone, isButtonQuestion, siblingRuns, type Sibling } from "./buttons";
 import { COMPONENTS, type ComponentName } from "./catalog";
 import { readDecision, rankOptions, leaderMargin, readPlan, round } from "./decisions";
 import type { Action, Binding, UiNode, Value } from "./types";
@@ -30,14 +31,14 @@ const FIELDS: Partial<Record<ComponentName, true>> = {
 
 /** What the user picked outside `$state`. Question ids: a node key, `buttons:<key>` or `field:<name>`. */
 export interface Picks {
-  /** A button, row or option picked in place of the default: what it sends, and which control. */
-  readonly choices: Readonly<Record<string, { readonly text: string; readonly selection: string | number | true }>>;
+  /** A button, row or option picked in place of the default: what it sends, which control, and its place on screen among its component's picks. */
+  readonly choices: Readonly<Record<string, { readonly text: string; readonly selection: string | number | true; readonly order?: number }>>;
   /** "Other" picked instead of the options, with the user's text. */
   readonly other: Readonly<Record<string, string>>;
-  /** Plan steps ticked or unticked against their default, by node key then step index. */
+  /** Plan steps ticked or unticked against their default, by node key then the step's id (titleIds). */
   readonly steps: Readonly<Record<string, Readonly<Record<string, boolean>>>>;
-  /** DoThis tasks ticked done, by node key. */
-  readonly done: Readonly<Record<string, readonly number[]>>;
+  /** DoThis tasks ticked done, by node key: the tasks' ids (titleIds). */
+  readonly done: Readonly<Record<string, readonly string[]>>;
   /** Decision weights the user moved, by node key. */
   readonly weights: Readonly<Record<string, readonly number[]>>;
 }
@@ -53,6 +54,8 @@ export interface Ballot {
   readonly lines: readonly BallotLine[];
   /** Something is answered: Send has something to say. */
   readonly answered: boolean;
+  /** An "Other" is picked with nothing written in it: nothing is sent until it is. */
+  readonly blank: boolean;
 }
 
 const NUMBER = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
@@ -99,13 +102,30 @@ function optionValues(options: Value | undefined): Value[] {
 }
 
 /** Components whose answer is a pick among options: left at the agent's, it reads "(recommended)". */
-const PICKERS: Partial<Record<ComponentName, true>> = { Choice: true, Radio: true, Select: true, Checklist: true, OptionCards: true };
+const PICKERS: Partial<Record<ComponentName, true>> = { Choice: true, Radio: true, Select: true, Checklist: true, OptionCards: true, Swatches: true };
 
 const sameSet = (a: readonly Value[], b: readonly Value[]): boolean => a.length === b.length && a.every((item) => b.includes(item));
 
+/**
+ * What a tick is stored under: the item's title, so it stays on its item when
+ * the list changes. A repeated title is told apart by its count.
+ */
+export function titleIds(items: readonly { readonly title: string }[]): string[] {
+  const seen = new Map<string, number>();
+  return items.map(({ title }) => {
+    const count = (seen.get(title) ?? 0) + 1;
+    seen.set(title, count);
+    return count === 1 ? title : `${title}\n${count}`;
+  });
+}
+
 /** The Plan steps kept, by step: the user's tick, else every step but the optional ones. */
-export function planChecks(optional: readonly boolean[], toggled: Readonly<Record<string, boolean>> = {}): boolean[] {
-  return optional.map((isOptional, index) => toggled[String(index)] ?? !isOptional);
+export function planChecks(
+  steps: readonly { readonly title: string; readonly optional: boolean }[],
+  toggled: Readonly<Record<string, boolean>> = {},
+): boolean[] {
+  const ids = titleIds(steps);
+  return steps.map((step, index) => (Object.hasOwn(toggled, ids[index]!) ? toggled[ids[index]!]! : !step.optional));
 }
 
 /** "1, 2" or the word for none. */
@@ -122,35 +142,13 @@ export function buttonAnswer(props: Readonly<Record<string, Value>>): string | n
   return sends.length === 0 ? null : sends.join(" / ");
 }
 
-/**
- * The sibling Buttons that form one question: every run of consecutive
- * Buttons, even of one, keyed as ui/render.tsx keys it.
- */
-function buttonRuns(nodes: readonly UiNode[]): Map<number, { readonly question: string; readonly buttons: { readonly key: string; readonly node: UiNode }[] }> {
-  const seen = new Set<string>();
-  const runs = new Map<number, { question: string; buttons: { key: string; node: UiNode }[] }>();
-  let run: { question: string; buttons: { key: string; node: UiNode }[] } | null = null;
-  nodes.forEach((node, index) => {
-    const key = seen.has(node.key) ? `${node.key}@${index}` : node.key;
-    seen.add(node.key);
-    if (node.type !== "Button") {
-      run = null;
-    } else if (run === null) {
-      run = { question: `buttons:${key}`, buttons: [{ key, node }] };
-      runs.set(index, run);
-    } else {
-      run.buttons.push({ key, node });
-    }
-  });
-  return runs;
-}
-
 interface Walk {
   readonly picks: Picks;
   readonly initial: Readonly<Record<string, Value>>;
   readonly words: BallotText;
   readonly lines: BallotLine[];
   answered: boolean;
+  blank: boolean;
 }
 
 function add(walk: Walk, label: string, answer: string, real: boolean): void {
@@ -166,6 +164,7 @@ function otherAnswer(walk: Walk, label: string, question: string): boolean {
   const text = walk.picks.other[question];
   if (text === undefined) return false;
   const said = oneLine(text);
+  if (said === "") walk.blank = true;
   add(walk, label, `${walk.words.other}: ${said || `(${walk.words.empty})`}`, said !== "");
   return true;
 }
@@ -193,7 +192,7 @@ function field(walk: Walk, node: UiNode, binding: Binding): void {
 function plan(walk: Walk, node: UiNode): void {
   const read = readPlan(node.props.steps);
   if (read.error !== null || read.steps.length === 0) return;
-  const checked = planChecks(read.steps.map((step) => step.optional), walk.picks.steps[node.key]);
+  const checked = planChecks(read.steps, walk.picks.steps[node.key]);
   const kept = checked.flatMap((on, index) => (on ? [index + 1] : []));
   const skipped = checked.flatMap((on, index) => (on ? [] : [index + 1]));
   const answer = skipped.length === 0 ? numbers(kept, walk.words) : `${numbers(kept, walk.words)} (${walk.words.skipping} ${skipped.join(", ")})`;
@@ -204,47 +203,62 @@ function doThis(walk: Walk, node: UiNode): void {
   const tasks = readTasks(node.props.tasks);
   if (tasks.length === 0) return;
   const ticked = walk.picks.done[node.key] ?? [];
-  const done = tasks.flatMap((_, index) => (ticked.includes(index) ? [index + 1] : []));
-  const open = tasks.flatMap((_, index) => (ticked.includes(index) ? [] : [index + 1]));
+  const ids = titleIds(tasks);
+  const done = ids.flatMap((id, index) => (ticked.includes(id) ? [index + 1] : []));
+  const open = ids.flatMap((id, index) => (ticked.includes(id) ? [] : [index + 1]));
   const left = `${walk.words.notDone} ${open.join(", ")}`;
   const answer = done.length === 0 ? left : `${walk.words.done} ${done.join(", ")}${open.length === 0 ? "" : ` (${left})`}`;
   add(walk, walk.words.doThis, answer, done.length > 0);
 }
 
-/** A Decision's state for its questionnaire: the weights in use, the recommended option (none on a tie) and the picked one. */
+/**
+ * A Decision's state for its questionnaire: the recommended option (the leader
+ * under the weights it was written with; none on a tie) and the selected one,
+ * the user's pick, else the leader under the weights as they now are.
+ */
 export function decisionPick(
   node: { readonly key: string; readonly props: Readonly<Record<string, Value>> },
   picks: Picks,
 ): { readonly selected: number; readonly recommended: number } | null {
   const read = readDecision(node.props.options, node.props.criteria);
   if (!read.ok || read.model.options.length === 0) return null;
-  const weights = read.model.criteria.map((criterion) => criterion.weight);
-  const ranked = rankOptions(read.model, weights);
-  const recommended = (leaderMargin(ranked)?.tied.length ?? 0) > 0 ? -1 : ranked[0].index;
+  const { model } = read;
+  const leader = (weights: readonly number[]) => {
+    const ranked = rankOptions(model, weights);
+    return (leaderMargin(ranked)?.tied.length ?? 0) > 0 ? -1 : ranked[0].index;
+  };
+  const written = model.criteria.map((criterion) => criterion.weight);
+  const moved = picks.weights[node.key];
   const chosen = picks.choices[node.key]?.selection;
-  return { selected: typeof chosen === "number" && chosen < read.model.options.length ? chosen : recommended, recommended };
+  return {
+    selected: typeof chosen === "number" && chosen < model.options.length ? chosen : leader(written.map((weight, index) => moved?.[index] ?? weight)),
+    recommended: leader(written),
+  };
+}
+
+/** "Cost 5, Speed 3" when the user moved a Decision's weights, else null. */
+function movedWeights(walk: Walk, node: UiNode): string | null {
+  const read = readDecision(node.props.options, node.props.criteria);
+  const weights = walk.picks.weights[node.key];
+  if (!read.ok || weights === undefined) return null;
+  const { criteria } = read.model;
+  if (!criteria.some((criterion, index) => (weights[index] ?? criterion.weight) !== criterion.weight)) return null;
+  return criteria.map((criterion, index) => `${criterion.name} ${round(weights[index] ?? criterion.weight, 4)}`).join(", ");
 }
 
 function decision(walk: Walk, node: UiNode, label: string): void {
-  if (otherAnswer(walk, label, node.key)) return;
+  const weights = movedWeights(walk, node);
+  if (otherAnswer(walk, label, node.key)) {
+    // "Other" answers the question; the weights the user moved still go.
+    if (weights !== null) add(walk, `${label.replace(/\s*:$/, "")} (${walk.words.weights})`, weights, false);
+    return;
+  }
   const pick = decisionPick(node, walk.picks);
   const read = readDecision(node.props.options, node.props.criteria);
   if (pick === null || !read.ok) return;
-  const { model } = read;
-  const name = model.options[pick.selected]?.name;
-  if (name === undefined) {
-    add(walk, label, walk.words.none, false);
-    return;
-  }
-  const weights = walk.picks.weights[node.key];
-  const moved = weights !== undefined && model.criteria.some((criterion, index) => (weights[index] ?? criterion.weight) !== criterion.weight);
-  const answer = marked(oneLine(name), pick.selected === pick.recommended, walk.words);
-  add(
-    walk,
-    label,
-    moved ? `${answer} (${walk.words.weights}: ${model.criteria.map((criterion, index) => `${criterion.name} ${round(weights[index] ?? criterion.weight, 4)}`).join(", ")})` : answer,
-    true,
-  );
+  const name = read.model.options[pick.selected]?.name;
+  const answer = name === undefined ? walk.words.none : marked(oneLine(name), pick.selected === pick.recommended, walk.words);
+  add(walk, label, weights === null ? answer : `${answer} (${walk.words.weights}: ${weights})`, name !== undefined || weights !== null);
 }
 
 /** A run of Buttons as one single-choice question; the primary one is preselected as the recommendation. */
@@ -252,7 +266,10 @@ export function recommendedButton(buttons: readonly { readonly key: string; read
   return buttons.find((button) => button.props.variant === "primary" && buttonAnswer(button.props) !== null)?.key ?? null;
 }
 
-function buttonRun(walk: Walk, question: string, buttons: readonly { key: string; node: UiNode }[], label: string): void {
+function buttonRun(walk: Walk, buttons: readonly Sibling[], title: string | null, inForm: boolean): void {
+  if (!isButtonQuestion(buttons.map(({ node }) => node), inForm)) return;
+  const question = `buttons:${buttons[0]!.key}`;
+  const label = title ?? walk.words.choice;
   const choices = buttons.flatMap(({ key, node }) => {
     const answer = buttonAnswer(node.props);
     return answer === null ? [] : [{ key, props: node.props, answer }];
@@ -269,9 +286,10 @@ function buttonRun(walk: Walk, question: string, buttons: readonly { key: string
 /** Picks made on a component that stages its own answers (a List's rows, Findings, Pipeline, Dependencies). */
 function componentPicks(walk: Walk, node: UiNode, label: string): void {
   if (node.type === "Button" || node.type === "Decision") return;
-  for (const [question, choice] of Object.entries(walk.picks.choices)) {
-    if (question === node.key || question.startsWith(`${node.key}/`)) add(walk, label, oneLine(choice.text), true);
-  }
+  const own = Object.entries(walk.picks.choices).filter(([question]) => question === node.key || question.startsWith(`${node.key}/`));
+  // As they stand on screen, not as they were clicked.
+  own.sort(([, a], [, b]) => (a.order ?? 0) - (b.order ?? 0));
+  for (const [, choice] of own) add(walk, label, oneLine(choice.text), true);
 }
 
 function visit(walk: Walk, value: Value, title: string | null, inForm: boolean): void {
@@ -286,14 +304,13 @@ function visit(walk: Walk, value: Value, title: string | null, inForm: boolean):
   // A Button's action in a data prop (a List row) is not a node; other objects may hold nodes (Table cells are arrays).
 }
 
-/** `nodes` rendered side by side (a root list, or a `nodes` prop): its Buttons group into questions. */
-function visitSiblings(walk: Walk, nodes: readonly UiNode[], title: string | null, inForm: boolean): void {
-  const runs = buttonRuns(nodes);
-  nodes.forEach((node, index) => {
-    const run = runs.get(index);
-    if (run !== undefined) buttonRun(walk, run.question, run.buttons, title ?? walk.words.choice);
-    if (node.type !== "Button") visitNode(walk, node, title, inForm);
-  });
+/** The nodes a `container` (null: the block itself) draws: its Buttons group into questions as drawn. */
+function visitSiblings(walk: Walk, container: ComponentName | null, nodes: readonly UiNode[], title: string | null, inForm: boolean): void {
+  const runs = drawsAlone(container, nodes, inForm) ? nodes.map((node) => [{ key: node.key, node }]) : siblingRuns(nodes);
+  for (const run of runs) {
+    if (run[0]!.node.type === "Button") buttonRun(walk, run, title, inForm);
+    else visitNode(walk, run[0]!.node, title, inForm);
+  }
 }
 
 function visitNode(walk: Walk, node: UiNode, title: string | null, inForm: boolean): void {
@@ -303,7 +320,7 @@ function visitNode(walk: Walk, node: UiNode, title: string | null, inForm: boole
   switch (node.type) {
     case "Button":
       // Alone outside a nodes list (a Table cell): a question of its own.
-      buttonRun(walk, `buttons:${node.key}`, [{ key: node.key, node }], heading ?? walk.words.choice);
+      buttonRun(walk, [{ key: node.key, node }], heading, inForm);
       return;
     case "Plan":
       plan(walk, node);
@@ -325,7 +342,7 @@ function visitNode(walk: Walk, node: UiNode, title: string | null, inForm: boole
   for (const param of COMPONENTS[node.type].params) {
     const prop = node.props[param.name];
     if (prop === undefined) continue;
-    if (param.kind === "nodes" && Array.isArray(prop)) visitSiblings(walk, prop.filter(isNode), heading, within);
+    if (param.kind === "nodes" && Array.isArray(prop)) visitSiblings(walk, node.type, prop.filter(isNode), heading, within);
     else visit(walk, prop, heading, within);
   }
 }
@@ -351,9 +368,9 @@ export function collectBallot(
   initial: Readonly<Record<string, Value>>,
   lang: Lang = ballotLang(roots),
 ): Ballot {
-  const walk: Walk = { picks, initial, words: ballotText(lang), lines: [], answered: false };
-  visitSiblings(walk, roots, null, false);
-  return { lines: walk.lines, answered: walk.answered };
+  const walk: Walk = { picks, initial, words: ballotText(lang), lines: [], answered: false, blank: false };
+  visitSiblings(walk, null, roots, null, false);
+  return { lines: walk.lines, answered: walk.answered, blank: walk.blank };
 }
 
 /** The message: one `Question: answer` line each, a repeated question numbered. */

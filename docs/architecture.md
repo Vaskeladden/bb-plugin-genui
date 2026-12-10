@@ -173,11 +173,15 @@ The internals behind [the README](../README.md): how agents learn the language, 
    `lang: "nb"` on a Form for Norwegian). A `$state`'s initial value, a
    primary Button, a Plan's required steps and a Decision's leader are
    preselected and marked as recommended; every single choice gets an
-   "Other" row with a text field. Sending locks the blocks
-   (`<stateKey>:sent` keeps the message).
+   "Other" row with a text field (a Select with more than 8 options stays a
+   dropdown that has it). Send waits while the reply is still being written
+   and while an "Other" is empty, and one Send is in flight per group.
+   Sending locks the blocks (`<stateKey>:sent` keeps the message).
    Every other pick goes through the thread's composer, the answer sheet
    (`ui/answerSheet.ts`, pure rules in `core/answers.ts`): a Button with a
-   `Send(text)` action in a block that asks nothing, a FollowUps prompt, the
+   `Send(text)` action in a block that asks nothing, or in a run of Buttons
+   outside a Form that holds no choice (`core/buttons.ts`, also beside a
+   Form), a FollowUps prompt, the
    replying rows of a List, a Findings, Dependencies or Pipeline action, or
    an app's `genui.answer`. Choices are single-select toggles
    (`aria-pressed`): a pick stages its answer, picking it again withdraws

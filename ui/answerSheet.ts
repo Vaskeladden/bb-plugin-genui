@@ -9,6 +9,7 @@
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import type { PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { answersText, trackBlock, writeBlock, type StagedEntry, type WrittenBlock } from "../core/answers";
+import { reportRunning } from "./ballot";
 
 /** What a question's control shows as picked: a button's key, a row's index, `true` for a touched Form or an approved Plan. */
 export type Selection = string | number | boolean;
@@ -458,5 +459,7 @@ export function useAnswerComposers(composers: readonly PluginComposerApi[]): voi
   }, [identity]);
   useEffect(() => {
     for (const { composer, sheet } of threads) sheet.observe(composer);
+    // A questionnaire's Send waits while its reply is still being written.
+    reportRunning(composers);
   });
 }

@@ -9,10 +9,11 @@ import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OpenQuestionsBanner } from "./OpenQuestions";
 import { SlotFence } from "./SlotFence";
+import { UiDirective } from "./UiDirective";
 
 declare const jsdom: { window: Window };
 
-const { sdk, rpc, threads, composer, toastError } = vi.hoisted(() => {
+const { sdk, rpc, threads, composer, stored, toastError } = vi.hoisted(() => {
   type Row = { id: string; role: "assistant" | "user"; text: string };
   const threads: Record<string, Row[]> = {};
   const sdk = {
@@ -28,6 +29,7 @@ const { sdk, rpc, threads, composer, toastError } = vi.hoisted(() => {
   /** The thread's message field: nothing here may write to it. */
   const composer = {
     threadId: "",
+    running: false,
     handle: null as unknown,
     replace: vi.fn(),
     insert: vi.fn(),
@@ -40,7 +42,9 @@ const { sdk, rpc, threads, composer, toastError } = vi.hoisted(() => {
     get key() {
       return `thread:${composer.threadId}`;
     },
-    isRunning: false,
+    get isRunning() {
+      return composer.running;
+    },
     isSubmitting: false,
     draft: { text: "", mentions: [], attachments: [] },
     text: "",
@@ -51,8 +55,10 @@ const { sdk, rpc, threads, composer, toastError } = vi.hoisted(() => {
     onSubmitted: () => () => {},
     submit: composer.submit,
   };
-  const rpc = { call: () => Promise.resolve(null) };
-  return { sdk, rpc, threads, composer, toastError: vi.fn() };
+  /** The spec behind a stored `::ui`. */
+  const stored = { source: "" };
+  const rpc = { call: (method: string) => Promise.resolve(method === "get_ui" ? { source: stored.source } : null) };
+  return { sdk, rpc, threads, composer, stored, toastError: vi.fn() };
 });
 
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
@@ -161,7 +167,10 @@ beforeEach(() => {
   );
   vi.stubGlobal("localStorage", jsdom.window.localStorage);
   localStorage.clear();
+  composer.running = false;
   sdk.threads.send.mockClear();
+  composer.replace.mockClear();
+  composer.insert.mockClear();
 });
 
 afterEach(() => {
@@ -232,15 +241,21 @@ describe("a questionnaire in a reply", () => {
     expect(posted()).toContain("Who can change it?: Other: Can the partner too?\n");
   });
 
-  it("says an empty Other is empty, and a listed pick puts it away", async () => {
+  it("sends nothing while an Other is empty, says why, and a listed pick puts it away", async () => {
     reply(ASK);
     const [root] = await inReply(ASK);
     await press(radio(root!, /^Other$/));
     await press(radio(root!, /Only the owner/));
     expect(within(root!).queryByRole("textbox", { name: "Other" })).toBeNull();
     await press(radio(root!, /^Other$/));
-    await press(send(root!));
-    expect(posted()).toContain("Who can change it?: Other: (empty)\n");
+    // Other questions are answered: it is this one that holds the Send.
+    expect(send(root!).disabled).toBe(true);
+    expect(root!.textContent).toContain("Write your answer under «Other» to send");
+    fireEvent.change(within(root!).getByRole("textbox", { name: "Other" }), { target: { value: "  " } });
+    expect(send(root!).disabled).toBe(true);
+    fireEvent.change(within(root!).getByRole("textbox", { name: "Other" }), { target: { value: "Both" } });
+    expect(send(root!).disabled).toBe(false);
+    expect(root!.textContent).not.toContain("Write your answer under «Other» to send");
   });
 
   it("keeps the picks across a remount", async () => {
@@ -401,5 +416,237 @@ Form([
       ["Steg du godtar: 1, 2 (hopper over 3)", "Hvem kan endre dagen?: Bare kunden (anbefalt)", "Hvordan skal kunden få beskjed?: Push i appen (anbefalt)"].join("\n"),
     );
     expect(send(root!).textContent).toBe("Sendt");
+  });
+});
+
+describe("one message per questionnaire", () => {
+  it("posts once, however many of its Sends are pressed while it is on the way", async () => {
+    reply(ASK);
+    const [one] = await inReply(ASK);
+    const [two] = await inReply(ASK);
+    let arrive = (): void => {};
+    sdk.threads.send.mockImplementationOnce(() => new Promise<void>((resolve) => (arrive = resolve)));
+    await press(send(one!));
+    expect(send(two!).disabled).toBe(true);
+    await press(send(two!));
+    // Nothing changes while it is on the way: it would be left out of the message.
+    expect(two!.querySelector("fieldset")!.disabled).toBe(true);
+    await act(async () => arrive());
+    expect(posted()).toBe(RECOMMENDED);
+    expect(send(two!).textContent).toBe("Sent");
+  });
+
+  it("waits for the reply to be finished: a later block of it may not be on screen yet", async () => {
+    reply(ASK);
+    composer.running = true;
+    const [root] = await inReply(ASK);
+    expect(send(root!).disabled).toBe(true);
+    expect(root!.textContent).toContain("Send opens when the reply is finished");
+    cleanup();
+    // Another turn has started since (a CI result): that reply is finished.
+    const id = reply(ASK);
+    threads[id]!.push({ id: `${id}:user:2`, role: "user", text: "[ci watcher] Checks passed" });
+    const [later] = await inReply(ASK);
+    expect(send(later!).disabled).toBe(false);
+  });
+
+  it("keeps a stored UI's picks and answer to its own reply", async () => {
+    const id = reply(ASK);
+    stored.source = `Card("Which cache?", [Button("In memory"), Button("Redis")])`;
+    const show = async (messageId: string) => {
+      const message = { id: messageId, threadId: id, turnId: "turn", projectId: "project" };
+      const { container } = render(<UiDirective attributes={{ id: "abcde12345" }} source="::ui" message={message} openWorkspaceFile={null} />);
+      await settle();
+      return container;
+    };
+    const first = await show(`${id}:assistant:1`);
+    await press(radio(first, /Redis/));
+    await press(send(first));
+    expect(posted()).toBe("Which cache?: Redis");
+    const next = await show(`${id}:assistant:2`);
+    expect(send(next).textContent).toBe("Send");
+    expect(radio(next, /Redis/).getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("shares what the user changed between two views of a block", async () => {
+    reply(ASK);
+    const [one] = await inReply(ASK);
+    const [two] = await inReply(ASK);
+    fireEvent.change(within(one!).getByLabelText("Anything else"), { target: { value: "from the reply" } });
+    await press(box(two!, /Sunday/));
+    expect((within(two!).getByLabelText("Anything else") as HTMLTextAreaElement).value).toBe("from the reply");
+    expect(box(one!, /Sunday/).getAttribute("aria-checked")).toBe("true");
+    await press(send(one!));
+    expect(posted()).toContain("Which closed days?: Saturday, Sunday\nAnything else: from the reply");
+  });
+
+  it("keeps a tick on its task and an exclusion on its step when the list changes", async () => {
+    // A line each: a component is found again by where it stands in the spec.
+    const form = (steps: string, tasks: string) => `Form([\nPlan([${steps}]),\nDoThis([${tasks}])\n])`;
+    const step = `{title: "Add the picker"}, {title: "Save the date"}`;
+    const task = `{title: "Approve the grant"}, {title: "Approve the pull request"}`;
+    const before = form(step, task);
+    const after = form(`{title: "Draw it"}, ${step}`, `{title: "Rotate the key"}, ${task}`);
+    reply(before);
+    const [first] = await inReply(before);
+    await press(box(first!, /Save the date/));
+    await press(box(first!, /Approve the pull request/));
+    cleanup();
+    const [again] = await inReply(after);
+    expect(box(again!, /Approve the pull request/).getAttribute("aria-checked")).toBe("true");
+    expect(box(again!, /Approve the grant/).getAttribute("aria-checked")).toBe("false");
+    await press(send(again!));
+    expect(posted()).toBe("Steps you accept: 1, 2 (skipping 3)\nDo this: done 3 (not done 1, 2)");
+  });
+
+  it("lists answers picked on a component in the order they stand, not as clicked", async () => {
+    const code = `Card("Review", [
+  Form([TextArea($note, label: "Note")]),
+  Findings([{title: "Leaks a handle", file: "a.ts", line: 1, severity: "error"}, {title: "Misses a case", file: "b.ts", line: 2, severity: "error"}])
+])
+$note = ""`;
+    reply(code);
+    const [root] = await inReply(code);
+    await press(within(root!).getByRole("button", { name: /Leaks a handle/ }));
+    await press(within(root!).getByRole("button", { name: /Misses a case/ }));
+    const [first, second] = within(root!).getAllByRole("button", { name: /Fix this/ });
+    await press(second!);
+    await press(first!);
+    await press(send(root!));
+    const message = posted();
+    expect(message.indexOf("Leaks a handle")).toBeGreaterThan(-1);
+    expect(message.indexOf("Leaks a handle")).toBeLessThan(message.indexOf("Misses a case"));
+  });
+});
+
+describe("which Buttons are a question", () => {
+  it("reads a Grid of choices as the one question it shows", async () => {
+    const code = `Card("Which cache?", [Grid([Button("In memory"), Button("Redis"), Button("None")])])`;
+    reply(code);
+    const [root] = await inReply(code);
+    expect(within(root!).getAllByRole("radiogroup", { name: "Which cache?" })).toHaveLength(1);
+    await press(radio(root!, /Redis/));
+    await press(send(root!));
+    expect(posted()).toBe("Which cache?: Redis");
+  });
+
+  it("reads each choice beside other content as its own question, as it is drawn", async () => {
+    const code = `Card("Cache", [Row([Text("Pick"), Button("In memory"), Button("Redis")])])`;
+    reply(code);
+    const [root] = await inReply(code);
+    await press(radio(root!, /In memory/));
+    await press(radio(root!, /Redis/));
+    await press(send(root!));
+    expect(posted()).toBe("Cache: In memory\nCache (2): Redis");
+  });
+
+  it("leaves Send buttons and FollowUps beside a Form to the message field", async () => {
+    const code = `Card("Queue", [
+  Form([Radio($who, ["Me", "Them"], label: "Who?")]),
+  Button("Show the log", Send("Show me the log")),
+  FollowUps(["What does it cost?"])
+])
+$who = "Me"`;
+    reply(code);
+    const [root] = await inReply(code);
+    expect(within(root!).getAllByRole("radiogroup")).toHaveLength(1);
+    await press(within(root!).getByRole("button", { name: /Show the log/ }));
+    await press(within(root!).getByRole("button", { name: /What does it cost/ }));
+    // The message field's draft, as the answer sheet's edits leave it.
+    type Draft = { text: string; mentions: unknown[]; attachments: unknown[] };
+    const draft = composer.replace.mock.calls.reduce<Draft>((current, [edit]) => (edit as (draft: Draft) => Draft)(current), { text: "", mentions: [], attachments: [] });
+    const written = draft.text;
+    expect(written).toContain("Show me the log");
+    expect(written).toContain("What does it cost?");
+    await press(send(root!));
+    expect(posted()).toBe("Who?: Me (recommended)");
+    // Written on purpose: the check after each test is for the questionnaire.
+    composer.replace.mockClear();
+  });
+});
+
+describe("a Decision with moved weights", () => {
+  const CODE = `Card("Queue", [Decision([{name: "Alpha", scores: [5, 1]}, {name: "Beta", scores: [2, 4]}], [{name: "Speed", weight: 3}, {name: "Cost", weight: 1}])])`;
+  const raise = (root: HTMLElement, name: string) => within(root).getAllByRole("button", { name: `Raise weight of ${name}` })[0]!;
+
+  it("follows the leader, which is no longer the recommended one", async () => {
+    reply(CODE);
+    const [root] = await inReply(CODE);
+    expect(radio(root!, /Alpha/).getAttribute("aria-checked")).toBe("true");
+    for (let step = 0; step < 6; step++) await press(raise(root!, "Cost"));
+    expect(radio(root!, /Beta/).getAttribute("aria-checked")).toBe("true");
+    expect(radio(root!, /Alpha/).textContent).toContain("Recommended");
+    await press(send(root!));
+    expect(posted()).toMatch(/^Queue: Beta \(weights: Speed 3, Cost \d+\)$/);
+  });
+
+  it("sends the moved weights beside an Other, on their own line", async () => {
+    reply(CODE);
+    const [root] = await inReply(CODE);
+    await press(raise(root!, "Cost"));
+    await press(radio(root!, /^Other$/));
+    fireEvent.change(within(root!).getByRole("textbox", { name: "Other" }), { target: { value: "Neither" } });
+    await press(send(root!));
+    expect(posted()).toMatch(/^Queue: Other: Neither\nQueue \(weights\): Speed 3, Cost \d+$/);
+  });
+
+  it("uses the Form's language for its own words", async () => {
+    const code = `Form([Decision([{name: "Alfa", scores: [5]}, {name: "Beta", scores: [2]}], ["Fart"])], lang: "nb")`;
+    reply(code);
+    const [root] = await inReply(code);
+    expect(root!.textContent).toContain("2 alternativer · 1 kriterium");
+    expect(root!.textContent).toContain("Alfa leder med");
+    expect(root!.textContent).not.toMatch(/Decision|options|Weights|Ranking|Reset/);
+    expect(within(root!).getByRole("radiogroup", { name: "Beslutning" })).toBeTruthy();
+  });
+});
+
+describe("single choices drawn as tiles or a dropdown", () => {
+  const arrow = (from: HTMLElement) => fireEvent.keyDown(from, { key: "ArrowRight" });
+
+  it("keeps OptionCards' Other inside its radio group, reached by the arrow keys", async () => {
+    const code = `$size = "Small"
+Form([OptionCards($size, [{value: "Small", title: "Small"}, {value: "Large", title: "Large"}], label: "How big?")])`;
+    reply(code);
+    const [root] = await inReply(code);
+    const group = within(root!).getByRole("radiogroup", { name: "How big?" });
+    expect(within(group).getByRole("radio", { name: /^Other$/ })).toBeTruthy();
+    await act(async () => void arrow(radio(root!, /Large/)));
+    expect(radio(root!, /^Other$/).getAttribute("aria-checked")).toBe("true");
+    expect(radio(root!, /^Other$/).tabIndex).toBe(0);
+    expect(radio(root!, /Small/).tabIndex).toBe(-1);
+    fireEvent.change(within(root!).getByRole("textbox", { name: "Other" }), { target: { value: "Medium" } });
+    await press(send(root!));
+    expect(posted()).toBe("How big?: Other: Medium");
+  });
+
+  it("gives bound Swatches the pill and Other of any single choice", async () => {
+    const code = `$accent = "#2563eb"
+Form([Swatches([{name: "Blue", value: "#2563eb"}, {name: "Green", value: "#16a34a"}], $accent, label: "Accent")])`;
+    vi.stubGlobal("CSS", { supports: () => true });
+    reply(code);
+    const [root] = await inReply(code);
+    expect(radio(root!, /Blue/).textContent).toContain("Recommended");
+    await press(radio(root!, /^Other$/));
+    expect(radio(root!, /Blue/).getAttribute("aria-checked")).toBe("false");
+    await press(radio(root!, /Blue/));
+    await press(send(root!));
+    expect(posted()).toBe("Accent: #2563eb (recommended)");
+  });
+
+  it("keeps a long Select a dropdown, with Other", async () => {
+    const options = Array.from({ length: 9 }, (_, index) => `"Room ${index + 1}"`).join(", ");
+    const code = `$room = "Room 2"
+Form([Select($room, [${options}], label: "Which room?")])`;
+    reply(code);
+    const [root] = await inReply(code);
+    expect(within(root!).queryByRole("radio")).toBeNull();
+    const select = within(root!).getByRole("combobox") as HTMLSelectElement;
+    expect(select.selectedOptions[0]!.textContent).toBe("Room 2 (Recommended)");
+    fireEvent.change(select, { target: { value: "other" } });
+    expect(send(root!).disabled).toBe(true);
+    fireEvent.change(within(root!).getByRole("textbox", { name: "Other" }), { target: { value: "The attic" } });
+    await press(send(root!));
+    expect(posted()).toBe("Which room?: Other: The attic");
   });
 });

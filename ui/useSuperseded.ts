@@ -7,7 +7,8 @@
 // since it reads the thread from the server, not the DOM.
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useSdk, type PluginBrowserBbSdk as Sdk } from "@get-bb/plugin-sdk/app";
-import { affectsConversation, hasLaterUserMessage, isMachineMessage, openReplies, type OpenReplies, type OutlineItem } from "./supersession";
+import { useThreadRunning } from "./ballot";
+import { affectsConversation, hasLaterTurn, hasLaterUserMessage, isMachineMessage, openReplies, type OpenReplies, type OutlineItem } from "./supersession";
 
 /** Coalesces the burst of events a send produces into one read. */
 const REFRESH_DELAY_MS = 150;
@@ -220,6 +221,19 @@ export function useSuperseded(threadId: string, messageId: string): boolean | nu
   if (known.current !== null) return known.current;
   if (answeredReplies().has(messageId)) return true;
   return verdict === "pending" ? null : false;
+}
+
+/**
+ * Whether the reply `messageId` may still be growing: its thread's agent runs
+ * and no later turn has started. A block on screen may then be followed by
+ * another that is not written yet. False without a composer to say it runs.
+ */
+export function useReplyWriting(threadId: string, messageId: string): boolean {
+  const running = useThreadRunning(threadId);
+  const store = outlinesFor(useSdk());
+  const subscribe = useCallback((listener: () => void) => store.listen(threadId, listener), [store, threadId]);
+  const finished = useSyncExternalStore(subscribe, () => hasLaterTurn(store.items(threadId), messageId) === true);
+  return running && !finished;
 }
 
 /**

@@ -138,6 +138,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
   experimental_Icon: () => <span aria-hidden="true" />,
 }));
 vi.mock("./useSuperseded", () => ({
+  useReplyWriting: () => false,
   useSuperseded: () =>
     useSyncExternalStore(
       (listener) => {

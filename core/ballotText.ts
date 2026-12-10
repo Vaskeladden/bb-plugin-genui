@@ -3,6 +3,32 @@
 
 export type Lang = "en" | "nb";
 
+export interface DecisionText {
+  readonly options: (count: number) => string;
+  readonly criteria: (count: number) => string;
+  readonly scores: (scale: number) => string;
+  readonly resetWeights: string;
+  readonly criterion: string;
+  readonly weight: string;
+  readonly weights: string;
+  readonly weightedScore: string;
+  readonly leads: string;
+  readonly ranking: string;
+  readonly prosAndCons: string;
+  readonly showProsAndCons: string;
+  readonly hideProsAndCons: string;
+  readonly pro: string;
+  readonly con: string;
+  readonly weightOf: (name: string) => string;
+  readonly lowerWeightOf: (name: string) => string;
+  readonly raiseWeightOf: (name: string) => string;
+  readonly and: string;
+  readonly of: string;
+  readonly tiedAt: string;
+  readonly leadsWith: string;
+  readonly aheadOf: string;
+}
+
 export interface BallotText {
   readonly send: string;
   readonly sent: string;
@@ -26,6 +52,11 @@ export interface BallotText {
   readonly weights: string;
   readonly copyCommand: string;
   readonly nothingPicked: string;
+  /** Why Send waits: an "Other" is empty, or the reply is not finished. */
+  readonly writeOther: string;
+  readonly stillWriting: string;
+  /** A Decision's own words. */
+  readonly decisionView: DecisionText;
   readonly risk: { readonly low: string; readonly medium: string; readonly high: string };
   readonly inTotal: string;
   readonly unsized: string;
@@ -56,6 +87,33 @@ export const BALLOT_TEXT: Record<Lang, BallotText> = {
     weights: "weights",
     copyCommand: "Copy command",
     nothingPicked: "Pick an answer to send",
+    writeOther: "Write your answer under «Other» to send",
+    stillWriting: "Send opens when the reply is finished",
+    decisionView: {
+      options: (count) => `${count} ${count === 1 ? "option" : "options"}`,
+      criteria: (count) => `${count} ${count === 1 ? "criterion" : "criteria"}`,
+      scores: (scale) => `scores 0–${scale}`,
+      resetWeights: "Reset weights",
+      criterion: "Criterion",
+      weight: "Weight",
+      weights: "Weights",
+      weightedScore: "Weighted score",
+      leads: "Leads",
+      ranking: "Ranking",
+      prosAndCons: "Pros and cons",
+      showProsAndCons: "Show pros and cons",
+      hideProsAndCons: "Hide pros and cons",
+      pro: "Pro",
+      con: "Con",
+      weightOf: (name) => `Weight of ${name}`,
+      lowerWeightOf: (name) => `Lower weight of ${name}`,
+      raiseWeightOf: (name) => `Raise weight of ${name}`,
+      and: "and",
+      of: "of",
+      tiedAt: "are tied at",
+      leadsWith: "leads with",
+      aheadOf: "ahead of",
+    },
     risk: { low: "Low risk", medium: "Medium risk", high: "High risk" },
     inTotal: "in total",
     unsized: "unsized",
@@ -84,6 +142,33 @@ export const BALLOT_TEXT: Record<Lang, BallotText> = {
     weights: "vekter",
     copyCommand: "Kopier kommandoen",
     nothingPicked: "Velg et svar for å sende",
+    writeOther: "Skriv svaret ditt under «Annet» for å sende",
+    stillWriting: "Du kan sende når svaret er ferdig skrevet",
+    decisionView: {
+      options: (count) => `${count} ${count === 1 ? "alternativ" : "alternativer"}`,
+      criteria: (count) => `${count} ${count === 1 ? "kriterium" : "kriterier"}`,
+      scores: (scale) => `poeng 0–${scale}`,
+      resetWeights: "Nullstill vekter",
+      criterion: "Kriterium",
+      weight: "Vekt",
+      weights: "Vekter",
+      weightedScore: "Vektet poengsum",
+      leads: "Leder",
+      ranking: "Rangering",
+      prosAndCons: "Fordeler og ulemper",
+      showProsAndCons: "Vis fordeler og ulemper",
+      hideProsAndCons: "Skjul fordeler og ulemper",
+      pro: "Fordel",
+      con: "Ulempe",
+      weightOf: (name) => `Vekt for ${name}`,
+      lowerWeightOf: (name) => `Senk vekten for ${name}`,
+      raiseWeightOf: (name) => `Øk vekten for ${name}`,
+      and: "og",
+      of: "av",
+      tiedAt: "står likt på",
+      leadsWith: "leder med",
+      aheadOf: "foran",
+    },
     risk: { low: "Lav risiko", medium: "Middels risiko", high: "Høy risiko" },
     inTotal: "totalt",
     unsized: "uten estimat",
