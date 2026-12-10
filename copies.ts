@@ -21,7 +21,8 @@
 // in ~/.claude/projects/<folder>/<session id>.jsonl (and a <session id>/ folder
 // beside it), which deleting the thread leaves behind. A deleted board copy's
 // session is deleted with it. A Status or Ultrastatus copy is archived, so its
-// session stays.
+// session stays. What each copy's model calls cost is logged as it is put away
+// (usage.ts).
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { lstat, readdir, rm } from "node:fs/promises";
@@ -31,6 +32,7 @@ import { z } from "zod";
 import { BOARD_COPY_CHANNEL, COPY_STALE_MS } from "./board-channel";
 import { BOARD_COPY_REQUEST } from "./instructions";
 import { TURN_EVENTS, turnsWork, type TurnEvent, type TurnsWork } from "./turn-work";
+import { createUsageLog } from "./usage";
 
 export const COPY_PURPOSES = ["board", "status", "ultra"] as const;
 export type CopyPurpose = (typeof COPY_PURPOSES)[number];
@@ -159,6 +161,7 @@ export function createCopies(
   const refused = new Map<string, number>();
   /** source id → the tail of its chain of board-work updates, so they never interleave. */
   const chains = new Map<string, Promise<unknown>>();
+  const usage = createUsageLog(bb);
   const copyKey = (id: string) => `copy:${id}`;
   const refusedKey = (id: string) => `noCopy:${id}`;
   const workKey = (id: string) => `boardWork:${id}`;
@@ -438,6 +441,8 @@ export function createCopies(
     });
     // A board copy's session id, read before the copy is deleted, so its session file goes with it.
     const sessionIds = record.purpose === "board" ? await copySessionIds(copyId, providerId) : null;
+    // Read before the copy is deleted, and its events with it.
+    const usageLine = await usage.read(copyId, providerId, record);
     known.delete(copyId);
     await bb.storage.kv.delete(copyKey(copyId));
     const putAway = await (record.purpose === "board" ? bb.sdk.threads.delete({ threadId: copyId, childThreadsConfirmed: true }) : bb.sdk.threads.archive({ threadId: copyId })).then(
@@ -447,6 +452,8 @@ export function createCopies(
         return false;
       },
     );
+    // Not awaited: the log never holds up the copy being put away, or the start that waits for it.
+    if (usageLine !== null) void usage.write(copyId, usageLine);
     if (putAway && sessionIds !== null) await deleteSessions(copyId, record.sourceId, sessionIds);
   }
 
@@ -516,6 +523,11 @@ export function createCopies(
     }
   });
 
+  bb.events.on("experimental_thread.events", async ({ thread }) => {
+    if (!known.has(thread.id)) return;
+    await usage.follow(thread.id, thread.providerId).catch((cause: unknown) => bb.log.warn(`copy: could not note ${thread.id}'s token usage: ${error(cause)}`));
+  });
+
   // A copy whose turn failed stops counting as running, so its loader ends and the next look can
   // start another; the work it was to bring in stays. Its record stays too: bb may retry the turn
   // (provider-retry), and the retried turn still publishes to the thread it copies and is put away when it ends.
@@ -573,6 +585,7 @@ export function createCopies(
         const record = parsed.data;
         const stale = Date.now() - record.at >= COPY_STALE_MS;
         known.set(copyId, record);
+        usage.restore(copyId);
         try {
           const thread = await bb.sdk.threads.get({ threadId: copyId });
           if (thread.status === "idle") {
@@ -587,6 +600,7 @@ export function createCopies(
           if (stale && /not found|404/i.test(error(cause))) {
             known.delete(copyId);
             await bb.storage.kv.delete(key);
+            await usage.forget(copyId);
           }
         }
       }

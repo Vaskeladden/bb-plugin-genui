@@ -1,12 +1,24 @@
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCopies, sessionLeftovers } from "./copies";
 
 const COPY_SID = "2dfc6e6a-2cc5-460f-8289-7b4a8434dfb5";
 const SOURCE_SID = "6157bcc3-7828-44fd-9a29-f42e3e00259d";
+
+/** Token counts as Claude Code reports them: `inputTokens` leaves out the cached ones. */
+function claudeCounts() {
+  return { totalTokens: 1_300, inputTokens: 100, cachedInputTokens: 1_000, cacheReadInputTokens: 900, cacheWriteInputTokens: 100, outputTokens: 200 };
+}
+/** Token counts as Codex reports them: `inputTokens` includes the cached ones. */
+function codexCounts(input: number, cached: number, output: number) {
+  return { totalTokens: input + output, inputTokens: input, cachedInputTokens: cached, cacheReadInputTokens: cached, cacheWriteInputTokens: 0, outputTokens: output };
+}
+function usageEvent(seq: number, total: object, last: object) {
+  return { seq, type: "thread/tokenUsage/updated", data: { tokenUsage: { total, last } } };
+}
 
 describe("sessionLeftovers", () => {
   const root = "/home/p/.claude/projects";
@@ -72,9 +84,11 @@ describe("a board copy's Claude session", () => {
       return { ok: true };
     });
     host.harness.sdk.stub("threads.archive", async () => ({ ok: true }));
+    host.harness.sdk.stub("threads.defaultExecutionOptions", async () => ({ model: "claude-opus-5-5", reasoningLevel: "high" }));
     host.harness.sdk.stub(
       "threads.events.list",
-      async ({ threadId, limit, order, beforeSeq }: { threadId: string; limit?: string; order?: string; beforeSeq?: string }) => {
+      async ({ threadId, limit, order, beforeSeq, types }: { threadId: string; limit?: string; order?: string; beforeSeq?: string; types?: string[] }) => {
+        if (types?.includes("thread/tokenUsage/updated")) return [usageEvent(1, claudeCounts(), claudeCounts())];
         if (Number(limit ?? 100) > 100) throw new Error("HTTP 400: Thread event limit cannot exceed 100");
         if (pageFails && beforeSeq !== undefined) throw new Error("HTTP 500");
         const all = eventsOf(threadId, copySids, sourceTurns).filter((event) => beforeSeq === undefined || event.seq < Number(beforeSeq));
@@ -146,5 +160,158 @@ describe("a board copy's Claude session", () => {
       expect(existsSync(sessionFile(COPY_SID))).toBe(true);
       expect(existsSync(sessionFile(SOURCE_SID))).toBe(true);
     }
+  });
+});
+
+describe("a copy's usage line", () => {
+  let dir: string;
+  let log: string;
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), "genui-usage-test-"));
+    log = path.join(dir, "model-chooser", "choices.jsonl");
+    vi.stubEnv("MODEL_CHOOSER_LOG", log);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // A Codex fork's totals start at its source's (30M input here); the copy then makes three calls.
+  const reports = [
+    usageEvent(10, codexCounts(30_100_000, 29_000_000, 20_040), codexCounts(100_000, 0, 40)),
+    usageEvent(20, codexCounts(30_201_000, 29_099_000, 20_340), codexCounts(101_000, 99_000, 300)),
+    usageEvent(30, codexCounts(30_303_000, 29_199_000, 20_370), codexCounts(102_000, 100_000, 30)),
+  ];
+  const codexUse = { input_tokens: 303_000, cached_input_tokens: 199_000, cache_write_tokens: 0, output_tokens: 370 };
+
+  function setup() {
+    const host = createFakePluginHost({ pluginId: "genui" });
+    const warns: string[] = [];
+    host.bb.log.warn = (message: string) => void warns.push(message);
+    const copies = createCopies(host.bb, { isPersonThread: () => true, claudeProjectsDir: dir });
+    /** The usage events bb still has: all while the copy runs, only the newest once it is idle. */
+    const bbHas = { reports: [] as ReturnType<typeof usageEvent>[] };
+    host.harness.sdk.stub("threads.fork", async () => ({ id: "thr_copy01" }));
+    host.harness.sdk.stub("threads.delete", async () => ({ ok: true }));
+    host.harness.sdk.stub("threads.archive", async () => ({ ok: true }));
+    host.harness.sdk.stub("threads.defaultExecutionOptions", async () => ({ model: "gpt-6", reasoningLevel: "low" }));
+    host.harness.sdk.stub("threads.events.list", async ({ types }: { types?: string[] }) =>
+      types?.includes("thread/tokenUsage/updated") ? [...bbHas.reports].reverse() : [],
+    );
+    const thread = (providerId: string) => makeThreadResponse({ id: "thr_copy01", providerId });
+    const arrive = (upTo: number, providerId = "codex") => {
+      bbHas.reports = reports.slice(0, upTo);
+      return host.harness.behavior.emitThreadEvent("experimental_thread.events", { thread: thread(providerId), sequence: upTo * 10 });
+    };
+    const idle = (providerId = "codex") => host.harness.behavior.emitThreadEvent("thread.idle", { thread: thread(providerId), lastAssistantText: "Done." });
+    const line = async () => {
+      await vi.waitFor(() => expect(existsSync(log)).toBe(true));
+      const lines = readFileSync(log, "utf8").trimEnd().split("\n");
+      expect(lines).toHaveLength(1);
+      return JSON.parse(lines[0]!) as Record<string, unknown>;
+    };
+    return { host, copies, warns, bbHas, arrive, idle, line };
+  }
+  const deleted = (host: ReturnType<typeof createFakePluginHost>) => host.harness.sdk.callsTo("threads.delete").length;
+
+  it("holds a Claude copy's session total, input with the cached tokens", async () => {
+    const { host, copies, bbHas, idle, line } = setup();
+    await copies.run("thr_source", "update", "board");
+    bbHas.reports = [usageEvent(5, claudeCounts(), claudeCounts())];
+    await idle("claude-code");
+    expect(await line()).toEqual({
+      kind: "usage",
+      ts: expect.stringMatching(/^\d{4}-\d\d-\d\dT/),
+      role: "board",
+      purpose: "board",
+      copy_id: "thr_copy01",
+      source_thread: "thr_source",
+      provider: "claude-code",
+      model: "gpt-6",
+      effort: "low",
+      calls: null,
+      input_tokens: 1_100,
+      cached_input_tokens: 900,
+      cache_write_tokens: 100,
+      output_tokens: 200,
+    });
+    expect(deleted(host)).toBe(1);
+  });
+
+  it("holds a Codex copy's own use, without the total it inherited, and its calls", async () => {
+    const { copies, bbHas, arrive, idle, line } = setup();
+    await copies.run("thr_source", "update", "board");
+    await arrive(1);
+    await arrive(2);
+    await arrive(3);
+    bbHas.reports = reports.slice(2);
+    await idle();
+    expect(await line()).toMatchObject({ provider: "codex", calls: 3, ...codexUse });
+  });
+
+  it("holds no call count when a report went unseen, the tokens still", async () => {
+    const { copies, bbHas, arrive, idle, line } = setup();
+    await copies.run("thr_source", "update", "board");
+    await arrive(1);
+    bbHas.reports = reports.slice(2);
+    await idle();
+    expect(await line()).toMatchObject({ calls: null, ...codexUse });
+  });
+
+  it("says why instead of numbers when a Codex copy's first report was never seen", async () => {
+    const { host, copies, warns, bbHas, idle, line } = setup();
+    await copies.run("thr_source", "update", "board");
+    bbHas.reports = reports.slice(2);
+    await idle();
+    const written = await line();
+    expect(written).toMatchObject({ usage: null, usage_error: "its first token usage report was not seen" });
+    expect(written).not.toHaveProperty("input_tokens");
+    expect(warns).toContain("copy: could not read thr_copy01's token usage: its first token usage report was not seen");
+    expect(deleted(host)).toBe(1);
+  });
+
+  it("keeps what it noted across a reload", async () => {
+    const before = setup();
+    await before.copies.run("thr_source", "update", "board");
+    await before.arrive(1);
+    // A new plugin instance: a new host with what the first one kept.
+    const after = setup();
+    for (const key of await before.host.bb.storage.kv.list("")) await after.host.bb.storage.kv.set(key, await before.host.bb.storage.kv.get(key));
+    await after.copies.ready;
+    after.bbHas.reports = reports.slice(2);
+    await after.idle();
+    expect(await after.line()).toMatchObject(codexUse);
+  });
+
+  it("is written with the failed read's reason, and the copy is deleted all the same", async () => {
+    const { host, copies, idle, line } = setup();
+    host.harness.sdk.stub("threads.events.list", async () => {
+      throw new Error("HTTP 500");
+    });
+    host.harness.sdk.stub("threads.defaultExecutionOptions", async () => {
+      throw new Error("HTTP 500");
+    });
+    await copies.run("thr_source", "update", "board");
+    await idle();
+    expect(await line()).toMatchObject({ usage: null, usage_error: "HTTP 500", model: null, effort: null });
+    expect(deleted(host)).toBe(1);
+  });
+
+  it("failing to be written does not keep the copy", async () => {
+    mkdirSync(log, { recursive: true });
+    const { host, copies, warns, idle } = setup();
+    await copies.run("thr_source", "update", "board");
+    await idle("claude-code");
+    await vi.waitFor(() => expect(warns.some((warn) => warn.startsWith("copy: could not log thr_copy01's token usage"))).toBe(true));
+    expect(deleted(host)).toBe(1);
+  });
+
+  it("names an archived copy's purpose as its role", async () => {
+    const { host, copies, bbHas, idle, line } = setup();
+    await copies.run("thr_source", "report", "status");
+    bbHas.reports = [usageEvent(5, claudeCounts(), claudeCounts())];
+    await idle("claude-code");
+    expect(await line()).toMatchObject({ role: "status", purpose: "status", input_tokens: 1_100 });
+    expect(host.harness.sdk.callsTo("threads.archive")).toHaveLength(1);
   });
 });

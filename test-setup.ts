@@ -1,4 +1,12 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterAll, vi } from "vitest";
+
+// Copies log their token use as they are put away (usage.ts): never to the real log from a test.
+const logDir = mkdtempSync(path.join(tmpdir(), "genui-usage-"));
+process.env.MODEL_CHOOSER_LOG = path.join(logDir, "choices.jsonl");
+afterAll(() => rmSync(logDir, { recursive: true, force: true }));
 
 // jsdom and Node lack the browser feature detection read at module load.
 if (typeof matchMedia === "undefined") {
