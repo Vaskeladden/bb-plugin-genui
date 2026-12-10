@@ -321,7 +321,7 @@ export const rpcContract = defineRpcContract({
 });
 
 /** The plugin that owns the Ultrastatus prompt, and the method its own Ultrastatus buttons call. */
-const STATUS_PLUGIN = "jb-flow";
+const STATUS_PLUGIN = "vaskeladden-bb";
 const STATUS_REQUEST_METHOD = "thread_status_request";
 
 export default async function plugin(bb: BbPluginApi) {

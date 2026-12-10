@@ -1,4 +1,4 @@
-// A status board's ```progress block as the chat draws it (jb-flow): a real
+// A status board's ```progress block as the chat draws it (vaskeladden-bb): a real
 // bar, label and status per milestone, coloured by state. "By itself" breathes
 // in calm blue, "needs you" is an amber outline with a raised hand, and a line
 // whose child thread is working right now shimmers in rainbow colours. The

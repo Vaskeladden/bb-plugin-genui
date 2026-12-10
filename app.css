@@ -12,7 +12,7 @@
   transition: none !important;
 }
 
-/* A status board's ```progress block (ui/ProgressBars.tsx): the same bars jb-flow draws in the chat. */
+/* A status board's ```progress block (ui/ProgressBars.tsx): the same bars vaskeladden-bb draws in the chat. */
 .genui-progress {
   --genui-progress-done: var(--success, oklch(0.72 0.15 150));
   --genui-progress-doing: var(--primary);
