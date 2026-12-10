@@ -21,8 +21,8 @@
 // in ~/.claude/projects/<folder>/<session id>.jsonl (and a <session id>/ folder
 // beside it), which deleting the thread leaves behind. A deleted board copy's
 // session is deleted with it. A Status or Ultrastatus copy is archived, so its
-// session stays. What each copy's model calls cost is logged as it is put away
-// (usage.ts).
+// session stays. What each copy's model calls cost is logged before it is put
+// away (usage.ts); where its source's token total stood is read just before the fork.
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { lstat, readdir, rm } from "node:fs/promises";
@@ -32,7 +32,7 @@ import { z } from "zod";
 import { BOARD_COPY_CHANNEL, COPY_STALE_MS } from "./board-channel";
 import { BOARD_COPY_REQUEST } from "./instructions";
 import { TURN_EVENTS, turnsWork, type TurnEvent, type TurnsWork } from "./turn-work";
-import { createUsageLog } from "./usage";
+import { createUsageLog, usageBaseSchema } from "./usage";
 
 export const COPY_PURPOSES = ["board", "status", "ultra"] as const;
 export type CopyPurpose = (typeof COPY_PURPOSES)[number];
@@ -63,6 +63,9 @@ const recordSchema = z.object({
   published: z.boolean().default(false),
   /** The board version it last stored: a board version other than that one is not its to overwrite. */
   publishedVersion: z.string().nullable().default(null),
+  /** Where the source's token total stood just before the fork (usage.ts), or why that is not known. */
+  usageBase: usageBaseSchema.nullable().default(null),
+  usageBaseMissing: z.string().max(40).nullable().default(null),
 });
 /**
  * A thread's board work: the seq of the last finished turn read, and when work its board doesn't show
@@ -161,6 +164,8 @@ export function createCopies(
   const refused = new Map<string, number>();
   /** source id → the tail of its chain of board-work updates, so they never interleave. */
   const chains = new Map<string, Promise<unknown>>();
+  /** copy id → its end under way: every other way a copy ends (idle, recheck, start) joins it. */
+  const ending = new Map<string, Promise<void>>();
   const usage = createUsageLog(bb);
   const copyKey = (id: string) => `copy:${id}`;
   const refusedKey = (id: string) => `noCopy:${id}`;
@@ -322,6 +327,8 @@ export function createCopies(
   /** Forks a copy of `sourceId` that runs `text`; `reason` is logged, so copies can be counted by why they ran. */
   async function run(sourceId: string, text: string, purpose: CopyPurpose, reason: CopyReason): Promise<CopyResult> {
     if (!THREAD_ID.test(sourceId)) return { ok: false, message: `not a thread id: ${sourceId}` };
+    // Where the source's token total stands, so the copy's own use can be told from it when it ends.
+    const base = await usage.baseOf(sourceId);
     // What the copy sees: every turn noted before now. Work noted later stays out of date.
     const at = Date.now();
     let copyId: string;
@@ -341,7 +348,7 @@ export function createCopies(
       bb.log.warn(`copy: could not fork ${sourceId} for ${purpose}: ${error(cause)}`);
       return { ok: false, message: error(cause) };
     }
-    const record: CopyRecord = { sourceId, purpose, at, published: false, publishedVersion: null };
+    const record: CopyRecord = { sourceId, purpose, at, published: false, publishedVersion: null, ...base };
     known.set(copyId, record);
     running.set(copyId, record);
     if (purpose === "board") lastBoard.set(sourceId, record.at);
@@ -430,7 +437,7 @@ export function createCopies(
    * session, or one hidden thread would pile up per look; a Status or Ultrastatus copy archived, so the
    * thread's agent can read its report when the user answers it.
    */
-  async function finish(copyId: string, providerId: string, record: CopyRecord, reply: string | null): Promise<void> {
+  async function finishNow(copyId: string, providerId: string, record: CopyRecord, reply: string | null): Promise<void> {
     // In the source's queue, so a look sees the copy running with the work out of date, or ended with it cleared.
     await serial(record.sourceId, async () => {
       if (record.published || (record.purpose === "board" && NOTHING_CHANGED.test((reply ?? "").trim()))) {
@@ -441,8 +448,8 @@ export function createCopies(
     });
     // A board copy's session id, read before the copy is deleted, so its session file goes with it.
     const sessionIds = record.purpose === "board" ? await copySessionIds(copyId, providerId) : null;
-    // Read before the copy is deleted, and its events with it.
-    const usageLine = await usage.read(copyId, providerId, record);
+    // Its token use is read and written while it and its events still exist; bounded, and it never throws.
+    await usage.log(copyId, providerId, record);
     known.delete(copyId);
     await bb.storage.kv.delete(copyKey(copyId));
     const putAway = await (record.purpose === "board" ? bb.sdk.threads.delete({ threadId: copyId, childThreadsConfirmed: true }) : bb.sdk.threads.archive({ threadId: copyId })).then(
@@ -452,19 +459,36 @@ export function createCopies(
         return false;
       },
     );
-    // Not awaited: the log never holds up the copy being put away, or the start that waits for it.
-    if (usageLine !== null) void usage.write(copyId, usageLine);
     if (putAway && sessionIds !== null) await deleteSessions(copyId, record.sourceId, sessionIds);
   }
 
+  /**
+   * Runs a copy's end once: one that is under way is joined, and a copy already put away (no longer
+   * known) is not ended again.
+   */
+  function once(copyId: string, end: () => Promise<void>): Promise<void> {
+    const under = ending.get(copyId);
+    if (under !== undefined) return under;
+    if (!known.has(copyId)) return Promise.resolve();
+    const run = end().finally(() => ending.delete(copyId));
+    ending.set(copyId, run);
+    return run;
+  }
+
+  function finish(copyId: string, providerId: string, record: CopyRecord, reply: string | null): Promise<void> {
+    return once(copyId, () => finishNow(copyId, providerId, record, reply));
+  }
+
   /** A copy's turn ended with `reply`: a Status or Ultrastatus report asks in the source's "Your next move" until its own agent replies; then the copy is finished. */
-  async function ended(copyId: string, providerId: string, record: CopyRecord, reply: string | null, endedAt = Date.now()): Promise<void> {
-    const report = (reply ?? "").trim();
-    if (record.purpose !== "board" && report !== "") {
-      await bb.storage.kv.set(reportKey(record.sourceId), { copyId, at: endedAt, text: report.slice(0, COPY_REPORT_MAX) } satisfies CopyReport);
-      signal(record.sourceId);
-    }
-    await finish(copyId, providerId, record, reply);
+  function ended(copyId: string, providerId: string, record: CopyRecord, reply: string | null, endedAt = Date.now()): Promise<void> {
+    return once(copyId, async () => {
+      const report = (reply ?? "").trim();
+      if (record.purpose !== "board" && report !== "") {
+        await bb.storage.kv.set(reportKey(record.sourceId), { copyId, at: endedAt, text: report.slice(0, COPY_REPORT_MAX) } satisfies CopyReport);
+        signal(record.sourceId);
+      }
+      await finishNow(copyId, providerId, record, reply);
+    });
   }
 
   /** A copy's last reply, read from its events (for a copy that ended while the plugin was away). */
@@ -521,11 +545,6 @@ export function createCopies(
     } catch (cause) {
       bb.log.warn(`copy: could not note ${thread.id}'s turn for its board: ${error(cause)}`);
     }
-  });
-
-  bb.events.on("experimental_thread.events", async ({ thread }) => {
-    if (!known.has(thread.id)) return;
-    await usage.follow(thread.id, thread.providerId).catch((cause: unknown) => bb.log.warn(`copy: could not note ${thread.id}'s token usage: ${error(cause)}`));
   });
 
   // A copy whose turn failed stops counting as running, so its loader ends and the next look can
@@ -585,7 +604,6 @@ export function createCopies(
         const record = parsed.data;
         const stale = Date.now() - record.at >= COPY_STALE_MS;
         known.set(copyId, record);
-        usage.restore(copyId);
         try {
           const thread = await bb.sdk.threads.get({ threadId: copyId });
           if (thread.status === "idle") {
@@ -600,7 +618,6 @@ export function createCopies(
           if (stale && /not found|404/i.test(error(cause))) {
             known.delete(copyId);
             await bb.storage.kv.delete(key);
-            await usage.forget(copyId);
           }
         }
       }
@@ -671,7 +688,8 @@ export function createCopies(
     },
     /** Learned from a copy's session before its record is stored (the fork's turn can start first). */
     remember(copyId: string, sourceId: string, purpose: CopyPurpose) {
-      if (THREAD_ID.test(sourceId) && !known.has(copyId)) known.set(copyId, { sourceId, purpose, at: Date.now(), published: false, publishedVersion: null });
+      if (THREAD_ID.test(sourceId) && !known.has(copyId))
+        known.set(copyId, { sourceId, purpose, at: Date.now(), published: false, publishedVersion: null, usageBase: null, usageBaseMissing: "not_recorded" });
     },
   };
 }

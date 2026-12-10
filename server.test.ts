@@ -2,6 +2,11 @@ import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/tes
 import { afterEach, describe, expect, it, vi } from "vitest";
 import plugin from "./server";
 
+/** Waits, with timers faked, for real I/O (a copy's usage line is appended before it is put away) until `done`. */
+async function afterIo(done: () => boolean): Promise<void> {
+  for (let i = 0; i < 500 && !done(); i++) await new Promise((resolve) => setImmediate(resolve));
+}
+
 describe("the plugin's settings", () => {
   it("lists Animations, on by default, beside Web lookups", async () => {
     const host = createFakePluginHost({ pluginId: "genui" });
@@ -446,6 +451,7 @@ describe("the status board", () => {
     await quickIdle("thr_copy02");
     expect(host.harness.sdk.callsTo("threads.delete")).toEqual([]);
     await vi.advanceTimersByTimeAsync(5_000);
+    await afterIo(() => host.harness.sdk.callsTo("threads.delete").length > 0);
     expect(host.harness.sdk.callsTo("threads.delete").map(([args]) => (args as { threadId: string }).threadId)).toEqual(["thr_copy02"]);
     // The copy that has not run yet still counts as running.
     expect(await host.harness.callRpc("board_get", { threadId: ctx.threadId, id: null })).toMatchObject({ copy: { purpose: "board" } });
@@ -467,6 +473,7 @@ describe("the status board", () => {
     await host.harness.callRpc("copy_run", { threadId: ctx.threadId, text: "Status", purpose: "status" });
     await host.harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: "thr_status01" }), lastAssistantText: null });
     await vi.advanceTimersByTimeAsync(5_000);
+    await afterIo(() => host.harness.sdk.callsTo("threads.archive").length > 0);
     expect(host.harness.sdk.callsTo("threads.archive")).toHaveLength(1);
     expect(await host.bb.storage.kv.get(`copyReport:${ctx.threadId}`)).toBeUndefined();
   });
@@ -491,6 +498,7 @@ describe("the status board", () => {
     });
     await host.harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: "thr_copy01" }), lastAssistantText: null });
     await vi.advanceTimersByTimeAsync(5_000);
+    await afterIo(() => host.harness.sdk.callsTo("threads.delete").length > 0);
     expect(host.harness.sdk.callsTo("threads.delete")).toHaveLength(1);
     expect(await host.harness.callRpc("board_get", { threadId: ctx.threadId, id: null })).toMatchObject({ behind: false, copy: null });
   });
