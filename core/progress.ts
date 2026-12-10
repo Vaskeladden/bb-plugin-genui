@@ -1,10 +1,10 @@
 // The ```progress block a status report holds: one milestone per line, such
 // as "[██████░░░░] Milestone B   60%  ← here", and a line about a child thread
-// ends with that child's id in braces ("{thr_abc123}"). jb-flow draws it in
+// ends with that child's id in braces ("{thr_abc123}"). vaskeladden-bb draws it in
 // the chat with a code-fence renderer; the Status board's Markdown does not
 // use other plugins' renderers (bb 0.50), so the board reads the block here
 // and ui/ProgressBars.tsx draws the same bars. Keep the reading in step with
-// jb-flow's progress-fence.ts.
+// vaskeladden-bb's lib/flow/progress-fence.ts.
 
 /** The fence language a status report's Progress block uses. */
 export const PROGRESS_LANGUAGE = "progress";

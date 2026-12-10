@@ -554,11 +554,11 @@ describe("going on with the work from the board", () => {
   it("says why when the report could not be asked for", async () => {
     bb.state.versions = [version("a", "a", "Launch", 1_000)];
     bb.state.contents = { a: report("first") };
-    bb.state.requestResult = { ok: false, message: "plugin jb-flow is not installed" };
+    bb.state.requestResult = { ok: false, message: "plugin vaskeladden-bb is not installed" };
     await renderTab();
     await act(async () => button("Ultrastatus")?.click());
     await settle();
-    expect(container.querySelector("header [role=alert]")?.textContent).toBe("Couldn't ask for a report: plugin jb-flow is not installed");
+    expect(container.querySelector("header [role=alert]")?.textContent).toBe("Couldn't ask for a report: plugin vaskeladden-bb is not installed");
   });
 
   it("can start the first board with a full Ultrastatus from the empty tab", async () => {

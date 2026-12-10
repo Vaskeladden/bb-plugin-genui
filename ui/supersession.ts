@@ -18,7 +18,7 @@ const MACHINE_TAG = /^\s*\[[a-z][^\]\n]{0,80}\]\s/i;
 
 /**
  * Fixed prompts sent without a tag: bb's retry after a provider error, and
- * the jb-flow buttons that ask the agent for a report. vaskeladden-bb's ship
+ * the vaskeladden-bb buttons that ask the agent for a report. vaskeladden-bb's ship
  * keeper keeps the same list (`lib/ship-keeper.ts`) for the same reason.
  */
 const MACHINE_OPENINGS: readonly string[] = [

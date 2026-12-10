@@ -56,17 +56,17 @@ describe("the status board", () => {
     host.harness.sdk.stub("plugins.callRpc", async () => ({ ok: true, children: 2 }));
     expect(await host.harness.callRpc("board_request", { threadId: ctx.threadId, mode: "new" })).toEqual({ ok: true });
     expect(host.harness.sdk.callsTo("plugins.callRpc").at(-1)?.[0]).toMatchObject({
-      pluginId: "jb-flow",
+      pluginId: "vaskeladden-bb",
       method: "thread_status_request",
       input: { threadId: ctx.threadId, kind: "ultra", board: "new" },
     });
 
     host.harness.sdk.stub("plugins.callRpc", async () => {
-      throw new Error("plugin jb-flow is not installed");
+      throw new Error("plugin vaskeladden-bb is not installed");
     });
     expect(await host.harness.callRpc("board_request", { threadId: ctx.threadId, mode: "update" })).toEqual({
       ok: false,
-      message: "plugin jb-flow is not installed",
+      message: "plugin vaskeladden-bb is not installed",
     });
   });
 
