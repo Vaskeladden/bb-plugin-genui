@@ -13,7 +13,7 @@ import { useReplyIndex, useReplyWriting, useSuperseded } from "./useSuperseded";
 import { useMotionScope } from "./components/motion";
 import { useInNextMove } from "./nextMove";
 import { AnsweredBelow } from "./SlotFence";
-import { storedStateKey } from "./storedUi";
+import { STORED_QUICK_ATTEMPTS, STORED_RETRY_MS, STORED_SLOW_RETRY_MS, storedIndex, storedStateKey } from "./storedUi";
 
 const UI_ID = /^[a-z0-9]{10}$/;
 
@@ -66,23 +66,31 @@ function StoredUi({
   const composer = useComposer();
   useAnswerComposers(useMemo(() => [composer], [composer]));
   const [load, setLoad] = useState<Load>({ status: "loading" });
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = true;
+    let retry: number | undefined;
     rpc.call("get_ui", { id }).then(
       ({ source }) => {
         if (live) setLoad({ status: "ready", source });
       },
       (cause: unknown) => {
-        if (live) setLoad({ status: "failed", message: cause instanceof Error ? cause.message : String(cause) });
+        if (!live) return;
+        // Tried on and on, slower once it is shown as failing.
+        const failing = attempt + 1 >= STORED_QUICK_ATTEMPTS;
+        if (failing) setLoad({ status: "failed", message: cause instanceof Error ? cause.message : String(cause) });
+        retry = window.setTimeout(() => setAttempt((count) => count + 1), failing ? STORED_SLOW_RETRY_MS : STORED_RETRY_MS);
       },
     );
     return () => {
       live = false;
+      window.clearTimeout(retry);
     };
-  }, [rpc, id]);
+  }, [rpc, id, attempt]);
   // Until it is here, it may be a question: the reply's Send waits for it.
-  const loading = load.status === "loading";
-  useLayoutEffect(() => (loading ? holdGroup(`${threadId}\n${messageId}`) : undefined), [loading, threadId, messageId]);
+  const missing = load.status !== "ready";
+  const failing = load.status === "failed";
+  useLayoutEffect(() => (missing ? holdGroup(`${threadId}\n${messageId}`, failing) : undefined), [missing, failing, threadId, messageId]);
   const source = load.status === "ready" ? load.source : "";
   const compiled = useMemo(() => compile(source), [source]);
   const reply = useReplyIndex(threadId, messageId);
@@ -91,13 +99,13 @@ function StoredUi({
       kind: "thread",
       threadId,
       messageId,
-      fence: 0,
+      fence: storedIndex(messageId, id),
       reply,
       send: async (text) => {
         await sdk.threads.send({ threadId, mode: "queue-if-active", input: [{ type: "text", text, mentions: [] }] });
       },
     }),
-    [sdk, threadId, messageId, reply],
+    [sdk, threadId, messageId, id, reply],
   );
   // Per reply: two replies (of any thread) can show the same stored UI, and each keeps its own files, picks and answer.
   const stateKey = storedStateKey(id, messageId);

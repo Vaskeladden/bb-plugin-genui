@@ -12,8 +12,8 @@ function isChoiceButton(call: Extract<Expr, { type: "call" }>): boolean {
 
 /**
  * True when what the program renders holds a Form, a Plan, a Decision, DoThis
- * tasks or a Button without an action: in its roots, or in a named value they
- * use (an unused one renders nothing). Inputs outside a Form (a calculator's
+ * tasks or a Button without an action: in its roots, or in a named value or
+ * `$state` they use (an unused one renders nothing). Inputs outside a Form (a calculator's
  * Slider) and FollowUps (suggestions) are not questions.
  */
 export function asksQuestion(program: Program): boolean {
@@ -25,13 +25,21 @@ export function asksQuestion(program: Program): boolean {
     seen.add(name);
     return asks(decl.value, new Set());
   };
+  /** What `$name` starts as may be a named question. */
+  const state = (name: string): boolean => {
+    const decl = program.states.find((item) => item.name === name);
+    if (decl === undefined || seen.has(`$${name}`)) return false;
+    seen.add(`$${name}`);
+    return asks(decl.value, new Set());
+  };
   /** `bound` are the arrow parameters in scope, which hide a named value. */
   function asks(expr: Expr, bound: ReadonlySet<string>): boolean {
     const one = (inner: Expr): boolean => asks(inner, bound);
     switch (expr.type) {
       case "literal":
-      case "state":
         return false;
+      case "state":
+        return state(expr.name);
       case "ident":
         return !bound.has(expr.name) && named(expr.name);
       case "template":

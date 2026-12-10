@@ -27,7 +27,7 @@ import type { rpcContract } from "../server";
 import { Fence, useThreadActions } from "./Fence";
 import { SendOutsideContext } from "./ballot";
 import { InNextMoveContext } from "./runtime";
-import { storedStateKey } from "./storedUi";
+import { storedIndex, storedStateKey } from "./storedUi";
 import { BallotSend } from "./components/questionnaire";
 import { nextMoveKey, showInNextMove } from "./nextMove";
 import { openFromNothing } from "./components/motion";
@@ -37,7 +37,7 @@ import { useOpenReplies } from "./useSuperseded";
 /** One ```ui block of a reply that asks the user something. */
 export interface QuestionBlock {
   readonly messageId: string;
-  /** The block's index among the message's ```ui blocks, as BB counts them; 0 for a stored UI. */
+  /** The block's index among the message's ```ui blocks, as BB counts them; a stored UI's is its own (ui/storedUi.ts). */
   readonly index: number;
   /** A stored `::ui` (ui/UiDirective.tsx): its id. */
   readonly stored?: string;
@@ -57,18 +57,20 @@ export function questionBlocks(messageId: string, text: string): QuestionBlock[]
   });
 }
 
-/** The stored `::ui`s of a reply's text that ask something; one that cannot be read asks nothing. */
+/**
+ * The stored `::ui`s of a reply's text that ask something. Rejects when one
+ * could not be fetched: the reply may ask more than was read.
+ */
 async function storedQuestions(rpc: Rpc, messageId: string, text: string): Promise<QuestionBlock[]> {
   const found = await Promise.all(
-    storedUiIds(text).map(async (id) => {
-      try {
+    // Numbered before any is fetched, in reading order.
+    storedUiIds(text)
+      .map((id) => ({ id, index: storedIndex(messageId, id) }))
+      .map(async ({ id, index }) => {
         const { source } = await rpc.call("get_ui", { id });
         const { program } = compile(source);
-        return program !== null && asksQuestion(program) ? [{ messageId, index: 0, stored: id, code: source }] : [];
-      } catch {
-        return [];
-      }
-    }),
+        return program !== null && asksQuestion(program) ? [{ messageId, index, stored: id, code: source }] : [];
+      }),
   );
   return found.flat();
 }
@@ -151,7 +153,8 @@ async function replyTexts(sdk: Sdk, threadId: string, wanted: Set<string>, turns
  * The question blocks of the newest reply in `replies` that asks something.
  * Reads the thread's timeline when a reply's text is not known yet; a failed read is
  * tried again a few times, and until one works the replies it would have
- * covered show nothing.
+ * covered show nothing. So is a reply whose stored UI could not be fetched: a
+ * Send without it would answer only part of it.
  */
 function useQuestionBlocks(threadId: string, replies: OpenReplies): readonly QuestionBlock[] {
   const sdk = useSdk();
@@ -166,16 +169,22 @@ function useQuestionBlocks(threadId: string, replies: OpenReplies): readonly Que
     const wanted = new Set(missing.split("\n"));
     const abort = new AbortController();
     let retry: number | undefined;
-    replyTexts(sdk, threadId, wanted, turns, abort.signal).then(
-      async (texts) => {
-        for (const [id, text] of texts) remember(id, [...questionBlocks(id, text), ...(await storedQuestions(rpc, id, text))]);
-        for (const id of wanted) remember(id, []);
-        setRead((count) => count + 1);
-      },
-      () => {
-        if (!abort.signal.aborted) retry = window.setTimeout(() => setAttempt((count) => count + 1), RETRY_DELAY_MS);
-      },
-    );
+    const again = (): void => {
+      if (!abort.signal.aborted) retry = window.setTimeout(() => setAttempt((count) => count + 1), RETRY_DELAY_MS);
+    };
+    replyTexts(sdk, threadId, wanted, turns, abort.signal).then(async (texts) => {
+      let failed = false;
+      for (const [id, text] of texts) {
+        try {
+          remember(id, [...questionBlocks(id, text), ...(await storedQuestions(rpc, id, text))]);
+        } catch {
+          failed = true;
+        }
+      }
+      for (const id of wanted) remember(id, []);
+      setRead((count) => count + 1);
+      if (failed) again();
+    }, again);
     return () => {
       abort.abort();
       window.clearTimeout(retry);

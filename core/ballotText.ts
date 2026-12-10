@@ -61,6 +61,8 @@ export interface BallotText {
   /** Why Send waits: an "Other" is empty, or the reply is not finished. */
   readonly writeOther: string;
   readonly stillWriting: string;
+  /** Why Send stays off: a block of the reply could not be fetched. */
+  readonly partMissing: string;
   /** A Decision's own words. */
   readonly decisionView: DecisionText;
   readonly risk: { readonly low: string; readonly medium: string; readonly high: string };
@@ -99,6 +101,7 @@ export const BALLOT_TEXT: Record<Lang, BallotText> = {
     nothingPicked: "Pick an answer to send",
     writeOther: "Write your answer under «Other» to send",
     stillWriting: "Send opens when the reply is finished",
+    partMissing: "A part of this reply could not be loaded. Answer in the message field",
     decisionView: {
       options: (count) => `${count} ${count === 1 ? "option" : "options"}`,
       criteria: (count) => `${count} ${count === 1 ? "criterion" : "criteria"}`,
@@ -159,6 +162,7 @@ export const BALLOT_TEXT: Record<Lang, BallotText> = {
     nothingPicked: "Velg et svar for å sende",
     writeOther: "Skriv svaret ditt under «Annet» for å sende",
     stillWriting: "Du kan sende når svaret er ferdig skrevet",
+    partMissing: "En del av svaret kunne ikke lastes. Svar i meldingsfeltet",
     decisionView: {
       options: (count) => `${count} ${count === 1 ? "alternativ" : "alternativer"}`,
       criteria: (count) => `${count} ${count === 1 ? "kriterium" : "kriterier"}`,

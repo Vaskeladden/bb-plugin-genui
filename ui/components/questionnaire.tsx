@@ -228,9 +228,9 @@ export function BallotSend({ group }: { group: string }) {
   if (sent === null && blocks.every((block) => block.superseded)) return null;
   const answered = blocks.some((block) => block.ballot.answered);
   // A later block of a reply still being written is not on screen yet: nothing goes until it is finished.
-  const streaming = held || blocks.some((block) => block.streaming);
+  const streaming = held !== null || blocks.some((block) => block.streaming);
   const blank = blocks.some((block) => block.ballot.blank);
-  const why = done ? null : blank ? words.writeOther : !answered ? words.nothingPicked : streaming ? words.stillWriting : null;
+  const why = done ? null : held === "failing" ? words.partMissing : blank ? words.writeOther : !answered ? words.nothingPicked : streaming ? words.stillWriting : null;
   const send = async () => {
     if (!startSend(group)) return;
     const message = messageOf(blocks);

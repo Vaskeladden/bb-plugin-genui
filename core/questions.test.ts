@@ -34,6 +34,11 @@ describe("asksQuestion", () => {
     expect(asks('item = Button("Yes")\nCard("Names", [["a"].map((item) => Text(item))])')).toBe(false);
   });
 
+  it("finds a question reached through a $state", () => {
+    expect(asks('q = Button("Approve")\n$view = q\nCard("Deploy?", [$view])')).toBe(true);
+    expect(asks('q = Button("Approve")\n$view = q\nCard("Result", [Metric("Tests", "494")])')).toBe(false);
+  });
+
   it("does not count a Button with an action, or inputs outside a Form", () => {
     expect(asks('$n = 3\nCard("Estimate", [Slider($n, 1, 9, label: "Seats"), Button("Reset", Set($n, 3)), Button("Copy", action: Copy("x"))])')).toBe(false);
   });

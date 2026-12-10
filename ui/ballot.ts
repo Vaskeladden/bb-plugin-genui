@@ -212,23 +212,31 @@ export function useSending(group: string): boolean {
 // ---------------------------------------------------------------------------
 // Replies with a block not on screen yet
 
-/** Group → how many of its blocks are still being fetched (a stored `::ui`). */
-const held = new Map<string, number>();
+/** Group → its blocks not fetched yet (a stored `::ui`), each with whether fetching it keeps failing. */
+const held = new Map<string, Map<symbol, boolean>>();
 
 /** Holds the group's Send until the returned release: it may still gain a question. */
-export function holdGroup(group: string): () => void {
-  held.set(group, (held.get(group) ?? 0) + 1);
+export function holdGroup(group: string, failing: boolean): () => void {
+  const hold = Symbol();
+  let holds = held.get(group);
+  if (holds === undefined) held.set(group, (holds = new Map()));
+  holds.set(hold, failing);
   changed();
   return () => {
-    const left = (held.get(group) ?? 1) - 1;
-    if (left > 0) held.set(group, left);
-    else held.delete(group);
+    const current = held.get(group);
+    current?.delete(hold);
+    if (current?.size === 0) held.delete(group);
     changed();
   };
 }
 
-export function useHeld(group: string): boolean {
-  return useSyncExternalStore(subscribe, () => held.has(group));
+/** What holds the group's Send: a block on its way, one that keeps failing, or nothing. */
+export function useHeld(group: string): "loading" | "failing" | null {
+  return useSyncExternalStore(subscribe, () => {
+    const holds = held.get(group);
+    if (holds === undefined) return null;
+    return [...holds.values()].includes(true) ? "failing" : "loading";
+  });
 }
 
 // ---------------------------------------------------------------------------

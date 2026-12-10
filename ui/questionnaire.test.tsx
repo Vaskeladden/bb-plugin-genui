@@ -55,9 +55,15 @@ const { sdk, rpc, threads, composer, stored, toastError } = vi.hoisted(() => {
     onSubmitted: () => () => {},
     submit: composer.submit,
   };
-  /** The spec behind a stored `::ui`, and what its fetch waits for. */
-  const stored = { source: "", wait: Promise.resolve() };
-  const rpc = { call: (method: string) => (method === "get_ui" ? stored.wait.then(() => ({ source: stored.source })) : Promise.resolve(null)) };
+  /** The spec behind a stored `::ui` (or one per id), what its fetch waits for, and whether it fails. */
+  const stored = { source: "", byId: {} as Record<string, string>, wait: Promise.resolve(), fails: false };
+  const rpc = {
+    call: (method: string, params: { id?: string }) => {
+      if (method !== "get_ui") return Promise.resolve(null);
+      if (stored.fails) return Promise.reject(new Error("offline"));
+      return stored.wait.then(() => ({ source: stored.byId[params.id ?? ""] ?? stored.source }));
+    },
+  };
   return { sdk, rpc, threads, composer, stored, toastError: vi.fn() };
 });
 
@@ -169,6 +175,8 @@ beforeEach(() => {
   localStorage.clear();
   composer.running = false;
   stored.wait = Promise.resolve();
+  stored.byId = {};
+  stored.fails = false;
   sdk.threads.send.mockClear();
   composer.replace.mockClear();
   composer.insert.mockClear();
@@ -180,6 +188,7 @@ afterEach(() => {
   expect(composer.replace).not.toHaveBeenCalled();
   expect(composer.insert).not.toHaveBeenCalled();
   expect(composer.submit).not.toHaveBeenCalled();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -751,6 +760,83 @@ describe("a Send that waits for its reply", () => {
     await press(send(moves));
     expect(posted()).toBe("Which cache?: Redis");
     expect(localStorage.getItem(`bb.genui.state:abcde12345@${threadId}:assistant:1:sent`)).toContain("Redis");
+  });
+});
+
+describe("a stored UI that cannot be fetched", () => {
+  const CACHE = `Card("Which cache?", [Button("In memory"), Button("Redis")])`;
+  const directive = `::ui{id="abcde12345"}`;
+  const pass = async (ms: number): Promise<void> => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+    await settle();
+  };
+
+  it("holds the reply's Send, says so, and tries until it is there", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    reply(ASK);
+    stored.source = CACHE;
+    stored.fails = true;
+    const [root] = await inReply(ASK);
+    const message = { id: `${threadId}:assistant:1`, threadId, turnId: "turn", projectId: "project" };
+    const { container } = render(<UiDirective attributes={{ id: "abcde12345" }} source={directive} message={message} openWorkspaceFile={null} />);
+    await settle();
+    expect(send(root!).disabled).toBe(true);
+    await pass(4_000);
+    await pass(4_000);
+    expect(container.textContent).toContain("UI unavailable (offline)");
+    expect(send(root!).disabled).toBe(true);
+    expect(root!.textContent).toContain("A part of this reply could not be loaded");
+    stored.fails = false;
+    await pass(30_000);
+    await press(within(document.body).getByRole("button", { name: "Send" }));
+    expect(posted()).toContain("Which cache?: ");
+    expect(posted()).toContain("Who can change it?: ");
+  });
+
+  it("keeps the reply out of Your next move until all of it is read", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    reply(ASK);
+    threads[threadId]![1]!.text = `${fence(ASK)}\n\n${directive}`;
+    stored.source = CACHE;
+    stored.fails = true;
+    const { container } = render(<OpenQuestionsBanner />);
+    await settle();
+    expect(container.querySelector("[data-genui-open-questions]")).toBeNull();
+    stored.fails = false;
+    await pass(4_000);
+    const moves = container.querySelector<HTMLElement>("[data-genui-open-questions]")!;
+    await press(send(moves));
+    expect(posted()).toContain("Which cache?: ");
+    expect(posted()).toContain("Who can change it?: ");
+  });
+});
+
+describe("two stored UIs in one reply", () => {
+  it("answers them in the order they stand, whichever was picked last", async () => {
+    reply(ASK);
+    threads[threadId]![1]!.text = `::ui{id="aaaaa11111"}\n\n::ui{id="bbbbb22222"}`;
+    stored.byId = {
+      aaaaa11111: `Card("Which cache?", [Button("In memory"), Button("Redis")])`,
+      bbbbb22222: `Card("Which queue?", [Button("Nightly"), Button("Jobs")])`,
+    };
+    const moves = await inBox();
+    await settle();
+    await press(radio(moves, /Redis/));
+    await press(send(moves));
+    expect(posted()).toBe("Which cache?: Redis\nWhich queue?: none");
+  });
+});
+
+describe("a question reached through $state", () => {
+  it("is asked with a Send, not written to the message field", async () => {
+    const code = `q = Button("Approve")\n$view = q\nCard("Deploy?", [$view])`;
+    reply(code);
+    const [root] = await inReply(code);
+    await press(radio(root!, /Approve/));
+    await press(send(root!));
+    expect(posted()).toBe("Deploy?: Approve");
   });
 });
 
