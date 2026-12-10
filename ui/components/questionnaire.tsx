@@ -8,7 +8,7 @@ import { Button as BaseButton } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { ballotMessage } from "../../core/ballot";
-import { endSend, markSent, startSend, useBallot, useBallotGroup, useSending, type BallotApi, type BallotBlock } from "../ballot";
+import { endSend, markSent, startSend, useBallot, useBallotGroup, useHeld, useSending, type BallotApi, type BallotBlock } from "../ballot";
 import { TONE_PILL } from "../values";
 import { CheckMark } from "./display";
 import { CAPTION, FIELD, FOCUS_RING } from "./inputs";
@@ -217,6 +217,7 @@ export function BallotSend({ group }: { group: string }) {
   const blocks = useBallotGroup(group);
   // Shared by every Send of the group (the reply's and the box's): one message.
   const sending = useSending(group);
+  const held = useHeld(group);
   const first = blocks[0];
   if (first === undefined) return null;
   const { words } = first;
@@ -227,7 +228,7 @@ export function BallotSend({ group }: { group: string }) {
   if (sent === null && blocks.every((block) => block.superseded)) return null;
   const answered = blocks.some((block) => block.ballot.answered);
   // A later block of a reply still being written is not on screen yet: nothing goes until it is finished.
-  const streaming = blocks.some((block) => block.streaming);
+  const streaming = held || blocks.some((block) => block.streaming);
   const blank = blocks.some((block) => block.ballot.blank);
   const why = done ? null : blank ? words.writeOther : !answered ? words.nothingPicked : streaming ? words.stillWriting : null;
   const send = async () => {

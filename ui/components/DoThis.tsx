@@ -49,7 +49,7 @@ export function DoThis({ props }: { props: Props }) {
   const ballot = useBallot();
   const key = useContext(NodeKeyContext);
   const tasks = readTasks(props.tasks);
-  if (tasks.length === 0) return <QuietLine icon="ListTodo">Nothing to do.</QuietLine>;
+  if (tasks.length === 0) return <QuietLine icon="ListTodo">{ballot?.words.nothingToDo ?? "Nothing to do."}</QuietLine>;
   const ticked = ballot?.picks.done[key] ?? [];
   const ids = titleIds(tasks);
   const toggle = (id: string) =>

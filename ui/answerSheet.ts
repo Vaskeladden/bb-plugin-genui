@@ -6,10 +6,10 @@
 // is a module-level store per thread that each block subscribes to. The
 // pure rules (order, writing the block, following it through the user's
 // edits) are in core/answers.ts.
-import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { answersText, trackBlock, writeBlock, type StagedEntry, type WrittenBlock } from "../core/answers";
-import { reportRunning } from "./ballot";
+import { forgetRunning, reportRunning } from "./ballot";
 
 /** What a question's control shows as picked: a button's key, a row's index, `true` for a touched Form or an approved Plan. */
 export type Selection = string | number | boolean;
@@ -447,6 +447,7 @@ export function useAnswerComposers(composers: readonly PluginComposerApi[]): voi
   const threads = composers.flatMap((composer) =>
     composer.scope.kind === "thread" && typeof composer.replace === "function" ? [{ composer, sheet: sheetFor(composer.scope.threadId) }] : [],
   );
+  const [reporter] = useState(() => Symbol());
   const current = useRef(threads);
   current.current = threads;
   const identity = threads.map(({ composer }) => composer.key).join("\n");
@@ -460,6 +461,7 @@ export function useAnswerComposers(composers: readonly PluginComposerApi[]): voi
   useEffect(() => {
     for (const { composer, sheet } of threads) sheet.observe(composer);
     // A questionnaire's Send waits while its reply is still being written.
-    reportRunning(composers);
+    reportRunning(reporter, composers);
   });
+  useEffect(() => () => forgetRunning(reporter), [reporter]);
 }

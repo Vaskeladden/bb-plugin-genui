@@ -346,7 +346,7 @@ export const COMPONENTS = {
   DoThis: {
     group: "Inputs",
     params: [{ name: "tasks", kind: "list" }],
-    summary: "tasks only the user can do, ticked when done [{title, detail?, steps?: [markdown|{run, text?}]}]",
+    summary: "tasks only the user can do, ticked when done [{title, id?, detail?, steps?: [markdown|{run, text?}]}]",
   },
   Timer: {
     group: "Widgets",
@@ -593,7 +593,7 @@ export const COMPONENTS = {
   Plan: {
     group: "Manage",
     params: [{ name: "steps", kind: "list" }, { name: "submit", kind: "string", optional: true, legacy: true }],
-    summary: "steps the user approves first [{title, detail?, files?, risk?, estimate?}]",
+    summary: "steps the user approves first [{title, id?, detail?, files?, risk?, estimate?}]",
   },
   Decision: {
     group: "Manage",

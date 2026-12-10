@@ -11,6 +11,8 @@ export interface TaskStep {
 }
 
 export interface Task {
+  /** The author's own name for the task, which keeps its tick when titles repeat. */
+  readonly id: string | null;
   readonly title: string;
   readonly detail: string | null;
   readonly steps: readonly TaskStep[];
@@ -41,13 +43,13 @@ export function readTasks(value: Value | undefined): Task[] {
   return value.flatMap((item: Value): Task[] => {
     if (!isPlainObject(item)) {
       const title = str(item);
-      return title === "" ? [] : [{ title, detail: null, steps: [] }];
+      return title === "" ? [] : [{ id: null, title, detail: null, steps: [] }];
     }
     const fields: Fields = item;
     const title = str(fields.title);
     if (title === "") return [];
     const detail = str(fields.detail);
     const steps: readonly Value[] = Array.isArray(fields.steps) ? fields.steps : fields.steps === undefined ? [] : [fields.steps];
-    return [{ title, detail: detail === "" ? null : detail, steps: steps.flatMap((entry: Value) => step(entry) ?? []) }];
+    return [{ id: str(fields.id) || null, title, detail: detail === "" ? null : detail, steps: steps.flatMap((entry: Value) => step(entry) ?? []) }];
   });
 }

@@ -202,7 +202,7 @@ export function Radio({ props }: { props: Props }) {
         other={otherChoice(asked, question)}
         options={options.map((option, index): Option => ({
           key: String(index),
-          text: itemText(option.value),
+          text: option.value === null ? asked.words.noOption : itemText(option.value),
           detail: option.detail,
           checked: index === selected,
           recommended: option.value === start && start !== "" && start !== null,

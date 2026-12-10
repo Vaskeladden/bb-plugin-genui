@@ -55,9 +55,9 @@ const { sdk, rpc, threads, composer, stored, toastError } = vi.hoisted(() => {
     onSubmitted: () => () => {},
     submit: composer.submit,
   };
-  /** The spec behind a stored `::ui`. */
-  const stored = { source: "" };
-  const rpc = { call: (method: string) => Promise.resolve(method === "get_ui" ? { source: stored.source } : null) };
+  /** The spec behind a stored `::ui`, and what its fetch waits for. */
+  const stored = { source: "", wait: Promise.resolve() };
+  const rpc = { call: (method: string) => (method === "get_ui" ? stored.wait.then(() => ({ source: stored.source })) : Promise.resolve(null)) };
   return { sdk, rpc, threads, composer, stored, toastError: vi.fn() };
 });
 
@@ -168,6 +168,7 @@ beforeEach(() => {
   vi.stubGlobal("localStorage", jsdom.window.localStorage);
   localStorage.clear();
   composer.running = false;
+  stored.wait = Promise.resolve();
   sdk.threads.send.mockClear();
   composer.replace.mockClear();
   composer.insert.mockClear();
@@ -650,3 +651,141 @@ Form([Select($room, [${options}], label: "Which room?")])`;
     expect(posted()).toBe("Which room?: Other: The attic");
   });
 });
+
+describe("a suggestion beside a questionnaire", () => {
+  const WITH_SUGGESTION = `$note = ""
+Card("Which way?", [
+  Form([TextArea($note, label: "Note")]),
+  Row([Button("Tell me more", Send("Tell me more"))])
+])`;
+
+  it("goes on its own and leaves the questions unanswered", async () => {
+    // A thread with no message field that takes answers: a suggestion is posted at once.
+    const handle = composer.handle as { replace?: unknown };
+    handle.replace = undefined;
+    try {
+      reply(WITH_SUGGESTION);
+      const [root] = await inReply(WITH_SUGGESTION);
+      await press(within(root!).getByRole("button", { name: /Tell me more/ }));
+      expect(posted()).toBe("Tell me more");
+      expect(send(root!).textContent).toBe("Send");
+      expect(root!.querySelector("fieldset")!.disabled).toBe(false);
+      fireEvent.change(within(root!).getByLabelText("Note"), { target: { value: "my answer" } });
+      await press(send(root!));
+      expect(sdk.threads.send.mock.calls[1]![0].input[0]!.text).toBe("Note: my answer");
+    } finally {
+      handle.replace = composer.replace;
+    }
+  });
+
+  it("still shows a question answered before it had a Send, matched by that question", async () => {
+    const answered = (question: string | null) =>
+      localStorage.setItem(`bb.genui.state:${threadId}:assistant:1#ui#0:answers`, JSON.stringify([{ question, text: "Note: earlier" }]));
+    reply(WITH_SUGGESTION);
+    const [first] = await inReply(WITH_SUGGESTION);
+    const form = first!.querySelector("fieldset")!.getAttribute("data-genui-question")!;
+    cleanup();
+    for (const [question, label] of [[form, "Sent"], [null, "Sent"], ["buttons:elsewhere", "Send"]] as const) {
+      reply(WITH_SUGGESTION);
+      answered(question);
+      const [root] = await inReply(WITH_SUGGESTION);
+      expect(send(root!).textContent).toBe(label);
+      cleanup();
+    }
+  });
+});
+
+describe("a Send that waits for its reply", () => {
+  it("opens again when the composer that said the agent runs is gone", async () => {
+    reply(ASK);
+    composer.running = true;
+    const [first] = await inReply(ASK);
+    expect(send(first!).disabled).toBe(true);
+    const asked = threadId;
+    cleanup();
+    // No message field of that thread is on screen any more.
+    composer.running = false;
+    composer.threadId = "thr_elsewhere";
+    const message = { id: `${asked}:assistant:1`, threadId: asked, turnId: "turn", projectId: "project" };
+    const { container } = render(<SlotFence language="ui" status="closed" code={ASK} index={0} message={message} Original={() => <pre />} />);
+    await settle();
+    expect(send(container).disabled).toBe(false);
+  });
+
+  const CACHE = `Card("Which cache?", [Button("In memory"), Button("Redis")])`;
+  const directive = `::ui{id="abcde12345"}`;
+
+  function stored_ui() {
+    const message = { id: `${threadId}:assistant:1`, threadId, turnId: "turn", projectId: "project" };
+    return render(<UiDirective attributes={{ id: "abcde12345" }} source={directive} message={message} openWorkspaceFile={null} />).container;
+  }
+
+  it("waits for a stored UI of the same reply that is still being fetched", async () => {
+    reply(ASK);
+    stored.source = CACHE;
+    let arrive = (): void => {};
+    stored.wait = new Promise<void>((resolve) => (arrive = resolve));
+    const [root] = await inReply(ASK);
+    const late = stored_ui();
+    await settle();
+    expect(send(root!).disabled).toBe(true);
+    await act(async () => arrive());
+    await settle();
+    const button = within(document.body).getByRole("button", { name: "Send" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    expect(late.textContent).toContain("Redis");
+    await press(button);
+    expect(posted()).toContain("Which cache?: ");
+    expect(posted()).toContain("Who can change it?: ");
+  });
+
+  it("shows a reply's stored UI in Your next move, as the same block", async () => {
+    reply(ASK);
+    threads[threadId]![1]!.text = `Pick one.\n\n${directive}`;
+    stored.source = CACHE;
+    const inline = stored_ui();
+    const moves = await inBox();
+    await settle();
+    expect(inline.textContent).toContain("Answer in Your next move below");
+    await press(radio(moves, /Redis/));
+    await press(send(moves));
+    expect(posted()).toBe("Which cache?: Redis");
+    expect(localStorage.getItem(`bb.genui.state:abcde12345@${threadId}:assistant:1:sent`)).toContain("Redis");
+  });
+});
+
+describe("ids on tasks and steps with the same title", () => {
+  it("keeps a tick and an exclusion on their own item when the list is reordered", async () => {
+    const form = (steps: string, tasks: string) => `Form([\nPlan([${steps}]),\nDoThis([${tasks}])\n])`;
+    const [a, b] = [`{id: "one", title: "Approve"}`, `{id: "two", title: "Approve", detail: "second"}`];
+    const before = form(`${a}, ${b}`, `${a}, ${b}`);
+    const after = form(`${b}, ${a}`, `${b}, ${a}`);
+    reply(before);
+    const [first] = await inReply(before);
+    const boxes = within(first!).getAllByRole("checkbox", { name: /Approve/ });
+    // The second step (left out) and the second task (done).
+    await press(boxes[1]!);
+    await press(boxes[3]!);
+    cleanup();
+    const [again] = await inReply(after);
+    await press(send(again!));
+    expect(posted()).toBe("Steps you accept: 2 (skipping 1)\nDo this: done 1 (not done 2)");
+  });
+});
+
+describe("a Norwegian questionnaire's empty states", () => {
+  it("says them in Norwegian", async () => {
+    const code = `$room = null
+Card("Før jeg bygger", [Form([
+  Select($room, [null, "2", "3", "4", "5", "6", "7", "8", "9"], label: "Rom"),
+  Decision([], ["Pris"]),
+  Plan([]),
+  DoThis([])
+], lang: "nb")])`;
+    reply(code);
+    const [root] = await inReply(code);
+    for (const text of ["Ingen alternativer å sammenligne ennå.", "Ingen steg i planen ennå.", "Ingenting å gjøre."]) expect(root!.textContent).toContain(text);
+    expect([...root!.querySelectorAll("option")].map((option) => option.textContent)).toContain("Ingen");
+  });
+});
+

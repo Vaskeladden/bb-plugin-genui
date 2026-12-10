@@ -18,6 +18,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactElement, type R
 import { useComposer, useRealtime, useRpc, useSdk, type PluginBrowserBbSdk as Sdk } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@/components/ui/icon";
 import { compile } from "../core";
+import { storedUiIds } from "../core/fences";
 import { boardSegments } from "../core/board";
 import { asksQuestion } from "../core/questions";
 import { BOARD_COPY_CHANNEL } from "../board-channel";
@@ -26,6 +27,7 @@ import type { rpcContract } from "../server";
 import { Fence, useThreadActions } from "./Fence";
 import { SendOutsideContext } from "./ballot";
 import { InNextMoveContext } from "./runtime";
+import { storedStateKey } from "./storedUi";
 import { BallotSend } from "./components/questionnaire";
 import { nextMoveKey, showInNextMove } from "./nextMove";
 import { openFromNothing } from "./components/motion";
@@ -35,12 +37,16 @@ import { useOpenReplies } from "./useSuperseded";
 /** One ```ui block of a reply that asks the user something. */
 export interface QuestionBlock {
   readonly messageId: string;
-  /** The block's index among the message's ```ui blocks, as BB counts them. */
+  /** The block's index among the message's ```ui blocks, as BB counts them; 0 for a stored UI. */
   readonly index: number;
+  /** A stored `::ui` (ui/UiDirective.tsx): its id. */
+  readonly stored?: string;
   readonly code: string;
   /** For a block not in the thread (a background copy's report): the line put above its answers. */
   readonly origin?: string;
 }
+
+type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
 
 /** The ```ui blocks of a reply's text that ask something; a block that does not compile asks nothing. */
 export function questionBlocks(messageId: string, text: string): QuestionBlock[] {
@@ -49,6 +55,22 @@ export function questionBlocks(messageId: string, text: string): QuestionBlock[]
     const { program } = compile(segment.code);
     return program !== null && asksQuestion(program) ? [{ messageId, index: segment.index, code: segment.code }] : [];
   });
+}
+
+/** The stored `::ui`s of a reply's text that ask something; one that cannot be read asks nothing. */
+async function storedQuestions(rpc: Rpc, messageId: string, text: string): Promise<QuestionBlock[]> {
+  const found = await Promise.all(
+    storedUiIds(text).map(async (id) => {
+      try {
+        const { source } = await rpc.call("get_ui", { id });
+        const { program } = compile(source);
+        return program !== null && asksQuestion(program) ? [{ messageId, index: 0, stored: id, code: source }] : [];
+      } catch {
+        return [];
+      }
+    }),
+  );
+  return found.flat();
 }
 
 /** The message id a copy's report stands under: not a row of the thread, so its answers are keyed apart. */
@@ -133,6 +155,7 @@ async function replyTexts(sdk: Sdk, threadId: string, wanted: Set<string>, turns
  */
 function useQuestionBlocks(threadId: string, replies: OpenReplies): readonly QuestionBlock[] {
   const sdk = useSdk();
+  const rpc = useRpc<typeof rpcContract>();
   const [, setRead] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const missing = replies.ids.filter((id) => !remembered.has(id)).join("\n");
@@ -144,8 +167,8 @@ function useQuestionBlocks(threadId: string, replies: OpenReplies): readonly Que
     const abort = new AbortController();
     let retry: number | undefined;
     replyTexts(sdk, threadId, wanted, turns, abort.signal).then(
-      (texts) => {
-        for (const [id, text] of texts) remember(id, questionBlocks(id, text));
+      async (texts) => {
+        for (const [id, text] of texts) remember(id, [...questionBlocks(id, text), ...(await storedQuestions(rpc, id, text))]);
         for (const id of wanted) remember(id, []);
         setRead((count) => count + 1);
       },
@@ -157,7 +180,7 @@ function useQuestionBlocks(threadId: string, replies: OpenReplies): readonly Que
       abort.abort();
       window.clearTimeout(retry);
     };
-  }, [sdk, threadId, missing, turns, attempt]);
+  }, [sdk, rpc, threadId, missing, turns, attempt]);
   // The newest reply that asks stands for the ones before it: an agent that
   // was not answered asks again, and a thread other threads drive would
   // otherwise stack every question it ever put to them.
@@ -216,7 +239,8 @@ function useQuestionInView(blocks: readonly QuestionBlock[], folded: boolean): R
   return scroller;
 }
 
-const stateKeyOf = (block: QuestionBlock): string => `bb.genui.state:${block.messageId}#ui#${block.index}`;
+const stateKeyOf = (block: QuestionBlock): string =>
+  block.stored === undefined ? `bb.genui.state:${block.messageId}#ui#${block.index}` : storedStateKey(block.stored, block.messageId);
 
 /**
  * Opens the box smoothly when a question arrives while the message field is
@@ -254,7 +278,7 @@ function OpenQuestions({ threadId, running }: { threadId: string; running: boole
   useEffect(() => setFolded(readFolded(threadId)), [threadId]);
   const scroller = useQuestionInView(blocks, folded);
   // Folded, the box shows no block: the reply keeps its own copy open.
-  const keys = folded ? "" : blocks.map((block) => nextMoveKey(block.messageId, block.index)).join("\n");
+  const keys = folded ? "" : blocks.map((block) => nextMoveKey(block.messageId, block.stored ?? block.index)).join("\n");
   useEffect(() => (keys === "" ? undefined : showInNextMove(keys.split("\n"))), [keys]);
   const box = useOpensSmoothly(blocks.length > 0);
   if (blocks.length === 0) return null;
@@ -288,7 +312,7 @@ function OpenQuestions({ threadId, running }: { threadId: string; running: boole
           <InNextMoveContext value={true}>
             <SendOutsideContext value={true}>
               {blocks.map((block) => (
-                <div key={`${block.messageId}#${block.index}`} data-genui-fence="" data-genui-renderer="composer">
+                <div key={nextMoveKey(block.messageId, block.stored ?? block.index)} data-genui-fence="" data-genui-renderer="composer">
                   <Fence
                     language="ui"
                     code={block.code}

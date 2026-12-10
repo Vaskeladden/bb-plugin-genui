@@ -27,6 +27,7 @@ export interface DecisionText {
   readonly tiedAt: string;
   readonly leadsWith: string;
   readonly aheadOf: string;
+  readonly noOptions: string;
 }
 
 export interface BallotText {
@@ -51,6 +52,11 @@ export interface BallotText {
   readonly decision: string;
   readonly weights: string;
   readonly copyCommand: string;
+  /** A Select with nothing chosen, an option that is null, and lists with nothing in them. */
+  readonly choose: string;
+  readonly noOption: string;
+  readonly noSteps: string;
+  readonly nothingToDo: string;
   readonly nothingPicked: string;
   /** Why Send waits: an "Other" is empty, or the reply is not finished. */
   readonly writeOther: string;
@@ -86,6 +92,10 @@ export const BALLOT_TEXT: Record<Lang, BallotText> = {
     decision: "Decision",
     weights: "weights",
     copyCommand: "Copy command",
+    choose: "Choose…",
+    noOption: "None",
+    noSteps: "No steps in this plan yet.",
+    nothingToDo: "Nothing to do.",
     nothingPicked: "Pick an answer to send",
     writeOther: "Write your answer under «Other» to send",
     stillWriting: "Send opens when the reply is finished",
@@ -113,6 +123,7 @@ export const BALLOT_TEXT: Record<Lang, BallotText> = {
       tiedAt: "are tied at",
       leadsWith: "leads with",
       aheadOf: "ahead of",
+      noOptions: "No options to compare yet.",
     },
     risk: { low: "Low risk", medium: "Medium risk", high: "High risk" },
     inTotal: "in total",
@@ -141,6 +152,10 @@ export const BALLOT_TEXT: Record<Lang, BallotText> = {
     decision: "Beslutning",
     weights: "vekter",
     copyCommand: "Kopier kommandoen",
+    choose: "Velg…",
+    noOption: "Ingen",
+    noSteps: "Ingen steg i planen ennå.",
+    nothingToDo: "Ingenting å gjøre.",
     nothingPicked: "Velg et svar for å sende",
     writeOther: "Skriv svaret ditt under «Annet» for å sende",
     stillWriting: "Du kan sende når svaret er ferdig skrevet",
@@ -168,6 +183,7 @@ export const BALLOT_TEXT: Record<Lang, BallotText> = {
       tiedAt: "står likt på",
       leadsWith: "leder med",
       aheadOf: "foran",
+      noOptions: "Ingen alternativer å sammenligne ennå.",
     },
     risk: { low: "Lav risiko", medium: "Middels risiko", high: "Høy risiko" },
     inTotal: "totalt",

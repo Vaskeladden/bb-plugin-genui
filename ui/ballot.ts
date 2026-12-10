@@ -210,30 +210,53 @@ export function useSending(group: string): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// Whether a thread's agent runs
+// Replies with a block not on screen yet
 
-const running = new Set<string>();
+/** Group → how many of its blocks are still being fetched (a stored `::ui`). */
+const held = new Map<string, number>();
 
-/**
- * Takes down what the composers on screen say. Kept here so a block only
- * renders again when it changes, not on every keystroke in a composer.
- */
-export function reportRunning(composers: readonly { readonly scope: { readonly kind: string; readonly threadId?: string }; readonly isRunning?: boolean }[]): void {
-  const reported = new Map<string, boolean>();
-  for (const { scope, isRunning } of composers) {
-    if (scope.kind !== "thread" || scope.threadId === undefined) continue;
-    reported.set(scope.threadId, (reported.get(scope.threadId) ?? false) || isRunning === true);
-  }
-  let differs = false;
-  for (const [thread, now] of reported) {
-    if (running.has(thread) === now) continue;
-    differs = true;
-    if (now) running.add(thread);
-    else running.delete(thread);
-  }
-  if (differs) changed();
+/** Holds the group's Send until the returned release: it may still gain a question. */
+export function holdGroup(group: string): () => void {
+  held.set(group, (held.get(group) ?? 0) + 1);
+  changed();
+  return () => {
+    const left = (held.get(group) ?? 1) - 1;
+    if (left > 0) held.set(group, left);
+    else held.delete(group);
+    changed();
+  };
 }
 
+export function useHeld(group: string): boolean {
+  return useSyncExternalStore(subscribe, () => held.has(group));
+}
+
+// ---------------------------------------------------------------------------
+// Whether a thread's agent runs
+
+/** Who reports → the threads it says run. */
+const reports = new Map<symbol, ReadonlySet<string>>();
+
+/**
+ * Takes down what the composers `reporter` sees on screen say. Kept here so a
+ * block only renders again when it changes, not on every keystroke in a
+ * composer.
+ */
+export function reportRunning(reporter: symbol, composers: readonly { readonly scope: { readonly kind: string; readonly threadId?: string }; readonly isRunning?: boolean }[]): void {
+  const now = new Set(composers.flatMap(({ scope, isRunning }) => (scope.kind === "thread" && scope.threadId !== undefined && isRunning === true ? [scope.threadId] : [])));
+  const before = reports.get(reporter);
+  if ((before?.size ?? 0) === now.size && [...now].every((thread) => before?.has(thread))) return;
+  if (now.size === 0) reports.delete(reporter);
+  else reports.set(reporter, now);
+  changed();
+}
+
+/** `reporter` is gone: what it said goes with it. */
+export function forgetRunning(reporter: symbol): void {
+  if (reports.delete(reporter)) changed();
+}
+
+/** Whether a composer on screen says the thread's agent runs; without one, it does not. */
 export function useThreadRunning(threadId: string): boolean {
-  return useSyncExternalStore(subscribe, () => running.has(threadId));
+  return useSyncExternalStore(subscribe, () => [...reports.values()].some((threads) => threads.has(threadId)));
 }

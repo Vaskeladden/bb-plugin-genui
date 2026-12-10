@@ -31,3 +31,16 @@ export function findFences(lines: readonly string[]): Fence[] {
   }
   return fences;
 }
+
+/** The `::ui{id="…"}` directive of the retired show_ui tool, on a line of its own. */
+const STORED_UI = /^ {0,3}::ui\{id="([a-z0-9]{10})"\}\s*$/;
+
+/** The stored UIs a reply shows, in order; a directive quoted in a fence shows none. */
+export function storedUiIds(text: string): string[] {
+  const lines = text.split("\n");
+  const fences = findFences(lines);
+  return lines.flatMap((line, index) => {
+    const id = STORED_UI.exec(line)?.[1];
+    return id === undefined || fences.some((fence) => index > fence.open && index <= fence.close) ? [] : [id];
+  });
+}

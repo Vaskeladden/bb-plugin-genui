@@ -269,13 +269,13 @@ export function Select({ props }: { props: Props }) {
         >
           {selected < 0 && !otherPicked ? (
             <option value="" disabled>
-              Choose…
+              {asked?.words.choose ?? "Choose…"}
             </option>
           ) : null}
           {options.map((option, index) => (
             // Options are positional; the same value may repeat.
             <option key={index} value={index}>
-              {option === null ? "None" : String(option)}
+              {option === null ? (asked?.words.noOption ?? "None") : String(option)}
               {asked !== null && option === start && start !== "" && start !== null ? ` (${asked.words.recommendedPill})` : ""}
             </option>
           ))}
@@ -322,7 +322,7 @@ export function Checklist({ props }: { props: Props }) {
         multiple
         options={options.map((option, index): Option => ({
           key: String(index),
-          text: option === null ? "None" : String(option),
+          text: option === null ? asked.words.noOption : String(option),
           detail: null,
           checked: picked.includes(option),
           recommended: start.includes(option),

@@ -196,7 +196,7 @@ export function Plan({ props }: { props: Props }) {
   const steps = read.error === null ? read.steps : [];
   const checked = planChecks(steps, ballot?.picks.steps[key]);
   if (read.error !== null) return <ErrorLine message={read.error} />;
-  if (steps.length === 0) return <QuietLine icon="ListTodo">No steps in this plan yet.</QuietLine>;
+  if (steps.length === 0) return <QuietLine icon="ListTodo">{words.noSteps}</QuietLine>;
   const frozen = ballot === null || ballot.locked;
   const selected = planTotal(steps, checked);
   const all = planTotal(steps, steps.map(() => true));
@@ -372,7 +372,7 @@ export function Decision({ props }: { props: Props }) {
   const [details, setDetails] = useState(false);
   if (!read.ok) return <ErrorLine message={read.error} />;
   const model = read.model;
-  if (model.options.length === 0) return <QuietLine icon="Target">No options to compare yet.</QuietLine>;
+  if (model.options.length === 0) return <QuietLine icon="Target">{words.noOptions}</QuietLine>;
   // While criteria stream in, the stored weights may be shorter: new ones take their spec weight.
   const current = model.criteria.map((criterion, index) => weights[index] ?? criterion.weight);
   const sum = current.reduce((total, weight) => total + weight, 0);

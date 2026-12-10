@@ -1,20 +1,25 @@
 // The `::ui{id="…"}` message directive renders UIs stored by the retired
 // show_ui tool, so replies written during the pilot keep rendering. New
 // replies write ```ui blocks instead (SlotFence).
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { useComposer, useRpc, useSdk, type PluginMessageDirectiveProps } from "@get-bb/plugin-sdk/app";
 import { compile } from "../core";
 import type { rpcContract } from "../server";
 import { useAnswerComposers } from "./answerSheet";
+import { holdGroup } from "./ballot";
 import { LiveUi, RenderFailure, type AnswerTarget } from "./LiveUi";
 import { useAssetLoader, useAudioLoader, useImageLoader, useLoadedData, useTextLoader } from "./useLoadedData";
 import { useReplyIndex, useReplyWriting, useSuperseded } from "./useSuperseded";
 import { useMotionScope } from "./components/motion";
+import { useInNextMove } from "./nextMove";
+import { AnsweredBelow } from "./SlotFence";
+import { storedStateKey } from "./storedUi";
 
 const UI_ID = /^[a-z0-9]{10}$/;
 
 export function UiDirective({ attributes, source, message, openWorkspaceFile }: PluginMessageDirectiveProps) {
   const id = attributes.id;
+  const inNextMove = useInNextMove(message.id, id ?? "");
   if (id === undefined || !UI_ID.test(id)) {
     return (
       <Notice>
@@ -22,6 +27,8 @@ export function UiDirective({ attributes, source, message, openWorkspaceFile }: 
       </Notice>
     );
   }
+  // Shown in "Your next move" above the message field: answered there, not twice.
+  if (inNextMove) return <AnsweredBelow />;
   return (
     <StoredUi
       // A row BB hands another reply starts over, never showing the one before.
@@ -73,6 +80,9 @@ function StoredUi({
       live = false;
     };
   }, [rpc, id]);
+  // Until it is here, it may be a question: the reply's Send waits for it.
+  const loading = load.status === "loading";
+  useLayoutEffect(() => (loading ? holdGroup(`${threadId}\n${messageId}`) : undefined), [loading, threadId, messageId]);
   const source = load.status === "ready" ? load.source : "";
   const compiled = useMemo(() => compile(source), [source]);
   const reply = useReplyIndex(threadId, messageId);
@@ -90,7 +100,7 @@ function StoredUi({
     [sdk, threadId, messageId, reply],
   );
   // Per reply: two replies (of any thread) can show the same stored UI, and each keeps its own files, picks and answer.
-  const stateKey = `bb.genui.state:${id}@${messageId}`;
+  const stateKey = storedStateKey(id, messageId);
   const data = useLoadedData({ threadId }, compiled.program, stateKey);
   const loadImage = useImageLoader({ threadId }, `bb.genui.state:${id}`);
   const readText = useTextLoader({ threadId }, stateKey);

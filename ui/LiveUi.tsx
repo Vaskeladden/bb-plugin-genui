@@ -164,14 +164,20 @@ export function LiveUi({
     };
   }, []);
 
+  const { roots, diagnostics } = useMemo(() => evaluate(program, state, data), [program, state, data]);
+  const lang = useMemo(() => ballotLang(roots), [roots]);
+  const words = ballotText(lang);
+
   // A block that asks keeps its picks until its Send (ui/ballot.ts).
   const asking = useMemo(() => asksQuestion(program), [program]);
   const persist = blockKey !== null;
   const own = useBlockBallot(stateKey, persist);
+  const current = useMemo(() => (asking ? collectBallot(roots, own.picks, initial, lang) : null), [asking, roots, own.picks, initial, lang]);
   const sheet = target.kind === "thread" ? sheetFor(target.threadId) : GALLERY_SHEET;
-  // A block answered before it had a Send of its own stays answered.
-  const earlier = useBlockAnswers(sheet, stateKey).sent;
-  const sent = !asking ? null : (own.sent ?? earlier?.map((answer) => answer.text).join("\n") ?? null);
+  // A block answered before it had a Send of its own stays answered. Only an answer to one of its
+  // questions counts: its suggestions (a `Send` button, FollowUps) are on the same sheet.
+  const earlier = useBlockAnswers(sheet, stateKey).sent?.filter((answer) => answer.question === null || current?.questions.includes(answer.question));
+  const sent = !asking ? null : (own.sent ?? (earlier?.length ? earlier.map((answer) => answer.text).join("\n") : null));
   const locked = asking && (superseded === true || sent !== null);
   // This block's part of the reply's Send.
   const group = target.kind === "thread" ? `${target.threadId}\n${target.messageId}` : `gallery\n${stateKey}`;
@@ -211,9 +217,6 @@ export function LiveUi({
   }, []);
   const composed = useBlockAnswerTarget(target, stateKey, superseded === true, place);
 
-  const { roots, diagnostics } = useMemo(() => evaluate(program, state, data), [program, state, data]);
-  const lang = useMemo(() => ballotLang(roots), [roots]);
-  const words = ballotText(lang);
   const ballot = useMemo<BallotApi | null>(
     () => (asking ? { picks: own.picks, update: own.update, locked: locked || sending, words, initial } : null),
     [asking, own.picks, own.update, locked, sending, words, initial],
@@ -223,7 +226,8 @@ export function LiveUi({
   const fence = target.kind === "thread" ? target.fence : 0;
   const send = target.kind === "thread" ? target.send : null;
   const origin = target.kind === "thread" ? (target.origin ?? null) : null;
-  const collected = asking ? JSON.stringify(collectBallot(roots, own.picks, initial, lang)) : null;
+  // As text, so the block registers again only when what it would send changes.
+  const collected = current === null ? null : JSON.stringify(current);
   const [mount] = useState(() => Symbol());
   useLayoutEffect(() => {
     if (collected === null) return;

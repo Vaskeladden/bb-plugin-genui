@@ -164,7 +164,8 @@ The internals behind [the README](../README.md): how agents learn the language, 
    what-if state and never reach the agent. Nothing the user picks is sent
    on its own.
    A block that asks (`core/questions.ts`: a Form, a Plan, a Decision,
-   DoThis tasks or a Button without an action) is a questionnaire. Its
+   DoThis tasks or a Button without an action, among what it renders) is a
+   questionnaire. Its
    picks are kept per block (`<stateKey>:picks`, `ui/ballot.ts`), the
    composer is not touched, and one **Send** under the last asking block of
    the reply (or under *Your next move*) posts every block's answers with
@@ -175,7 +176,9 @@ The internals behind [the README](../README.md): how agents learn the language, 
    preselected and marked as recommended; every single choice gets an
    "Other" row with a text field (a Select with more than 8 options stays a
    dropdown that has it). Send waits while the reply is still being written
-   and while an "Other" is empty, and one Send is in flight per group.
+   or a stored `::ui` of it is still being fetched, and while an "Other" is
+   empty, and one Send is in flight per group. Ticks are kept by a task's or
+   step's `id`, else its title.
    Sending locks the blocks (`<stateKey>:sent` keeps the message).
    Every other pick goes through the thread's composer, the answer sheet
    (`ui/answerSheet.ts`, pure rules in `core/answers.ts`): a Button with a

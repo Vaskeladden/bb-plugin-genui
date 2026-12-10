@@ -56,6 +56,8 @@ export interface Ballot {
   readonly answered: boolean;
   /** An "Other" is picked with nothing written in it: nothing is sent until it is. */
   readonly blank: boolean;
+  /** The keys of the questions it renders, as the answer sheet knew them before a block had its own Send. */
+  readonly questions: readonly string[];
 }
 
 const NUMBER = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
@@ -107,21 +109,24 @@ const PICKERS: Partial<Record<ComponentName, true>> = { Choice: true, Radio: tru
 const sameSet = (a: readonly Value[], b: readonly Value[]): boolean => a.length === b.length && a.every((item) => b.includes(item));
 
 /**
- * What a tick is stored under: the item's title, so it stays on its item when
- * the list changes. A repeated title is told apart by its count.
+ * What a tick is stored under: the item's `id`, else its title, so it stays on
+ * its item when the list changes. A repeated one is told apart by its count,
+ * which a reorder moves: ids make repeated titles stable.
  */
-export function titleIds(items: readonly { readonly title: string }[]): string[] {
+export function titleIds(items: readonly { readonly id?: string | null; readonly title: string }[]): string[] {
   const seen = new Map<string, number>();
-  return items.map(({ title }) => {
-    const count = (seen.get(title) ?? 0) + 1;
-    seen.set(title, count);
-    return count === 1 ? title : `${title}\n${count}`;
+  return items.map(({ id, title }) => {
+    // A tab apart from titles, which are trimmed: no title starts with one.
+    const name = id == null ? title : `\t${id}`;
+    const count = (seen.get(name) ?? 0) + 1;
+    seen.set(name, count);
+    return count === 1 ? name : `${name}\n${count}`;
   });
 }
 
 /** The Plan steps kept, by step: the user's tick, else every step but the optional ones. */
 export function planChecks(
-  steps: readonly { readonly title: string; readonly optional: boolean }[],
+  steps: readonly { readonly id?: string | null; readonly title: string; readonly optional: boolean }[],
   toggled: Readonly<Record<string, boolean>> = {},
 ): boolean[] {
   const ids = titleIds(steps);
@@ -149,6 +154,7 @@ interface Walk {
   readonly lines: BallotLine[];
   answered: boolean;
   blank: boolean;
+  readonly questions: string[];
 }
 
 function add(walk: Walk, label: string, answer: string, real: boolean): void {
@@ -275,6 +281,7 @@ function buttonRun(walk: Walk, buttons: readonly Sibling[], title: string | null
     return answer === null ? [] : [{ key, props: node.props, answer }];
   });
   if (choices.length === 0) return;
+  walk.questions.push(question);
   if (otherAnswer(walk, label, question)) return;
   const recommended = recommendedButton(choices);
   const chosen = walk.picks.choices[question]?.selection ?? recommended;
@@ -323,12 +330,15 @@ function visitNode(walk: Walk, node: UiNode, title: string | null, inForm: boole
       buttonRun(walk, [{ key: node.key, node }], heading, inForm);
       return;
     case "Plan":
+      walk.questions.push(node.key);
       plan(walk, node);
       return;
     case "DoThis":
+      walk.questions.push(node.key);
       doThis(walk, node);
       return;
     case "Decision":
+      walk.questions.push(node.key);
       decision(walk, node, heading ?? walk.words.decision);
       return;
   }
@@ -337,6 +347,7 @@ function visitNode(walk: Walk, node: UiNode, title: string | null, inForm: boole
     field(walk, node, binding);
     return;
   }
+  if (node.type === "Form") walk.questions.push(node.key);
   componentPicks(walk, node, heading ?? walk.words.choice);
   const within = inForm || node.type === "Form";
   for (const param of COMPONENTS[node.type].params) {
@@ -368,9 +379,9 @@ export function collectBallot(
   initial: Readonly<Record<string, Value>>,
   lang: Lang = ballotLang(roots),
 ): Ballot {
-  const walk: Walk = { picks, initial, words: ballotText(lang), lines: [], answered: false, blank: false };
+  const walk: Walk = { picks, initial, words: ballotText(lang), lines: [], answered: false, blank: false, questions: [] };
   visitSiblings(walk, null, roots, null, false);
-  return { lines: walk.lines, answered: walk.answered, blank: walk.blank };
+  return { lines: walk.lines, answered: walk.answered, blank: walk.blank, questions: walk.questions };
 }
 
 /** The message: one `Question: answer` line each, a repeated question numbered. */
