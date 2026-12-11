@@ -4,8 +4,10 @@
 // A copy clones the thread's conversation up to its last finished turn, runs
 // one request (bring the board up to date, a Status, an Ultrastatus) in the
 // same folder, publishes to the thread's board (show_board and the CLI follow
-// `sourceOf`) and is put away when it ends: a board copy deleted, a Status or
-// Ultrastatus copy archived so its report can still be read.
+// `sourceOf`) and is archived when it ends. A Status or Ultrastatus copy stays
+// archived, so its report can still be read; a board copy is deleted once it has
+// been archived for BOARD_COPY_KEEP_MS (`sweep`). Until then its session file is
+// there for whatever counts token use from it, which deleting at once would lose.
 // Each copy re-reads the whole conversation, so the board is brought up to
 // date only when the user looks at it. After a turn of a thread a person
 // reads, the plugin only notes, from the turn's events (turn-work.ts), whether
@@ -20,8 +22,8 @@
 // Claude Code writes a fork as a new session, a full copy of the conversation
 // in ~/.claude/projects/<folder>/<session id>.jsonl (and a <session id>/ folder
 // beside it), which deleting the thread leaves behind. A deleted board copy's
-// session is deleted with it. A Status or Ultrastatus copy is archived, so its
-// session stays.
+// session is deleted with it. A Status or Ultrastatus copy is never deleted
+// here, so its session stays.
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { lstat, readdir, rm } from "node:fs/promises";
@@ -49,6 +51,13 @@ export { COPY_STALE_MS };
 export const BOARD_GAP_MS = 10 * 60_000;
 /** How long a refused fork keeps a thread on doing its board itself before it is tried again. */
 export const NO_COPY_MS = 24 * 60 * 60_000;
+/** How long an archived board copy is kept before it is deleted. */
+export const BOARD_COPY_KEEP_MS = 24 * 60 * 60_000;
+/** How often archived board copies are looked through; also done when the plugin starts. */
+export const SWEEP_EVERY_MS = 60 * 60_000;
+const THREAD_PAGE = 200;
+/** The background service that deletes old board copies. */
+export const SWEEP_SERVICE = "delete-old-board-copies";
 
 /**
  * A copy: the thread it copies, what for, when it was asked for (just before the fork, so it sees every
@@ -62,6 +71,8 @@ const recordSchema = z.object({
   /** The board version it last stored: a board version other than that one is not its to overwrite. */
   publishedVersion: z.string().nullable().default(null),
 });
+/** What of a copy's plugin metadata says it is a board copy, and of which thread. */
+const boardMarkerSchema = z.object({ copyOf: z.string().regex(THREAD_ID), purpose: z.literal("board") });
 /**
  * A thread's board work: the seq of the last finished turn read, and when work its board doesn't show
  * yet was last noted (null: up to date).
@@ -136,6 +147,20 @@ async function bytesOf(target: string): Promise<number> {
   let total = 0;
   for (const name of await readdir(target)) total += await bytesOf(path.join(target, name));
   return total;
+}
+
+/** Waits `ms`, or until `stop` aborts. */
+function pause(ms: number, stop: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (stop.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      stop.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    stop.addEventListener("abort", done);
+  });
 }
 
 export function createCopies(
@@ -282,24 +307,11 @@ export function createCopies(
     throw new Error(`more than ${MAX_EVENT_PAGES * EVENT_PAGE} session events`);
   }
 
-  /** A board copy's Claude Code session ids, read while the copy still exists; null when it has none to delete. */
-  async function copySessionIds(copyId: string, providerId: string): Promise<Set<string> | null> {
-    if (providerId !== CLAUDE_CODE) return null;
-    try {
-      const ids = await sessionIdsOf(copyId);
-      return ids.size === 0 ? null : ids;
-    } catch (cause) {
-      bb.log.warn(`copy: could not read ${copyId}'s session id, its session file stays: ${error(cause)}`);
-      return null;
-    }
-  }
-
   /** Deletes a deleted board copy's session files; never the source's, and never throws. */
-  async function deleteSessions(copyId: string, sourceId: string, sessionIds: ReadonlySet<string>): Promise<void> {
+  async function deleteSessions(copyId: string, sessionIds: ReadonlySet<string>, sourceIds: ReadonlySet<string>): Promise<void> {
     try {
-      // The source's own session ids: a copy that reused one of them (no fork of the session) keeps it.
-      const sourceIds = await sessionIdsOf(sourceId);
       for (const sessionId of sessionIds) {
+        // The source's own session ids: a copy that reused one of them (no fork of the session) keeps it.
         if (!SESSION_ID.test(sessionId) || sourceIds.has(sessionId)) continue;
         const paths = sessionLeftovers(claudeProjectsDir, sessionId, sourceIds, await findSessionFiles(claudeProjectsDir, sessionId));
         if (paths.length === 0) continue;
@@ -423,11 +435,11 @@ export function createCopies(
 
   /**
    * A copy is done: it no longer runs, its board work is cleared when it published or, a board copy,
-   * replied that nothing changed (only work noted before it was forked), and it is put away: a board copy deleted with its Claude
-   * session, or one hidden thread would pile up per look; a Status or Ultrastatus copy archived, so the
-   * thread's agent can read its report when the user answers it.
+   * replied that nothing changed (only work noted before it was forked), and it is archived: a Status or
+   * Ultrastatus copy so the thread's agent can read its report when the user answers it, a board copy
+   * until `sweep` deletes it.
    */
-  async function finish(copyId: string, providerId: string, record: CopyRecord, reply: string | null): Promise<void> {
+  async function finish(copyId: string, record: CopyRecord, reply: string | null): Promise<void> {
     // In the source's queue, so a look sees the copy running with the work out of date, or ended with it cleared.
     await serial(record.sourceId, async () => {
       if (record.published || (record.purpose === "board" && NOTHING_CHANGED.test((reply ?? "").trim()))) {
@@ -436,28 +448,85 @@ export function createCopies(
       }
       if (running.delete(copyId)) signal(record.sourceId);
     });
-    // A board copy's session id, read before the copy is deleted, so its session file goes with it.
-    const sessionIds = record.purpose === "board" ? await copySessionIds(copyId, providerId) : null;
+    try {
+      await bb.sdk.threads.archive({ threadId: copyId });
+    } catch (cause) {
+      // Its record stays, so the next start of the plugin puts it away.
+      bb.log.warn(`copy: could not put ${copyId} away: ${error(cause)}`);
+      return;
+    }
     known.delete(copyId);
     await bb.storage.kv.delete(copyKey(copyId));
-    const putAway = await (record.purpose === "board" ? bb.sdk.threads.delete({ threadId: copyId, childThreadsConfirmed: true }) : bb.sdk.threads.archive({ threadId: copyId })).then(
-      () => true,
-      (cause: unknown) => {
-        bb.log.warn(`copy: could not put ${copyId} away: ${error(cause)}`);
-        return false;
-      },
-    );
-    if (putAway && sessionIds !== null) await deleteSessions(copyId, record.sourceId, sessionIds);
   }
 
+  /** Every archived thread this plugin made, hidden ones too. */
+  async function archivedOwnThreads() {
+    const found = new Map<string, Awaited<ReturnType<typeof bb.sdk.threads.list>>[number]>();
+    while (true) {
+      const before = found.size;
+      const page = await bb.sdk.threads.list({ archived: true, includeHidden: true, originPluginId: bb.pluginId, limit: THREAD_PAGE, offset: before });
+      for (const thread of page) found.set(thread.id, thread);
+      // The last page, or one with nothing new, which would be read forever.
+      if (page.length < THREAD_PAGE || found.size === before) return [...found.values()];
+    }
+  }
+
+  /** Archived threads of this plugin that are not board copies, so each marker is read once. */
+  const notBoard = new Set<string>();
+
+  /**
+   * Deletes the board copies archived for BOARD_COPY_KEEP_MS or more, each with its Claude session. Only
+   * threads this plugin marked as board copies; one that can't be read or deleted is tried again next time.
+   */
+  async function sweep(signal?: AbortSignal): Promise<void> {
+    let threads: Awaited<ReturnType<typeof archivedOwnThreads>>;
+    try {
+      threads = await archivedOwnThreads();
+    } catch (cause) {
+      bb.log.warn(`copy: could not list the archived board copies: ${error(cause)}`);
+      return;
+    }
+    for (const thread of threads) {
+      if (signal?.aborted === true) return;
+      if (thread.originPluginId !== bb.pluginId || thread.archivedAt === null || Date.now() - thread.archivedAt < BOARD_COPY_KEEP_MS) continue;
+      if (notBoard.has(thread.id)) continue;
+      try {
+        const marker = boardMarkerSchema.safeParse(await bb.sdk.threads.getPluginMetadata({ threadId: thread.id }));
+        if (!marker.success) {
+          notBoard.add(thread.id);
+          continue;
+        }
+        // Its session ids and the source's, read before the copy is deleted, so its session file goes
+        // with it: when they can't be read, the copy stays for the next sweep.
+        const sessionIds = thread.providerId === CLAUDE_CODE ? await sessionIdsOf(thread.id) : new Set<string>();
+        const sourceIds = sessionIds.size === 0 ? new Set<string>() : await sessionIdsOf(marker.data.copyOf);
+        await bb.sdk.threads.delete({ threadId: thread.id, childThreadsConfirmed: true });
+        bb.log.info(`copy: deleted archived board copy ${thread.id} of ${marker.data.copyOf}`);
+        await deleteSessions(thread.id, sessionIds, sourceIds);
+      } catch (cause) {
+        bb.log.warn(`copy: could not delete archived board copy ${thread.id}: ${error(cause)}`);
+      }
+    }
+  }
+
+  // At start and then every SWEEP_EVERY_MS: a service, as bb.sdk is surely bound there.
+  bb.background.service(SWEEP_SERVICE, {
+    start: async (stop) => {
+      while (!stop.aborted) {
+        await sweep(stop);
+        await pause(SWEEP_EVERY_MS, stop);
+      }
+    },
+  });
+
   /** A copy's turn ended with `reply`: a Status or Ultrastatus report asks in the source's "Your next move" until its own agent replies; then the copy is finished. */
-  async function ended(copyId: string, providerId: string, record: CopyRecord, reply: string | null, endedAt = Date.now()): Promise<void> {
+  async function ended(copyId: string, record: CopyRecord, reply: string | null, endedAt = Date.now()): Promise<void> {
     const report = (reply ?? "").trim();
     if (record.purpose !== "board" && report !== "") {
       await bb.storage.kv.set(reportKey(record.sourceId), { copyId, at: endedAt, text: report.slice(0, COPY_REPORT_MAX) } satisfies CopyReport);
       signal(record.sourceId);
     }
-    await finish(copyId, providerId, record, reply);
+    await finish(copyId, record, reply);
   }
 
   /** A copy's last reply, read from its events (for a copy that ended while the plugin was away). */
@@ -476,13 +545,13 @@ export function createCopies(
    * thread's own agent answered since (a turn of its finished later) no longer asks. False when the
    * copy has not finished a turn.
    */
-  async function endedByEvents(copyId: string, providerId: string, record: CopyRecord): Promise<boolean> {
+  async function endedByEvents(copyId: string, record: CopyRecord): Promise<boolean> {
     const [finished] = await bb.sdk.threads.events.list({ threadId: copyId, types: ["turn/completed"], order: "desc", limit: "1" });
     if (finished === undefined) return false;
     const [answered] =
       record.purpose === "board" ? [] : await bb.sdk.threads.events.list({ threadId: record.sourceId, types: ["turn/completed"], order: "desc", limit: "1" });
     const reply = answered !== undefined && answered.createdAt > finished.createdAt ? null : await lastReply(copyId);
-    await ended(copyId, providerId, record, reply, finished.createdAt);
+    await ended(copyId, record, reply, finished.createdAt);
     return true;
   }
 
@@ -499,10 +568,10 @@ export function createCopies(
         // A copy created with its request never idles before that request has run; an empty
         // reply (only tool calls) still ends it. A quick idle without a reply is checked again.
         if (lastAssistantText === null && Date.now() - record.at < 5_000) {
-          recheck(thread.id, thread.providerId);
+          recheck(thread.id);
           return;
         }
-        await ended(thread.id, thread.providerId, record, lastAssistantText);
+        await ended(thread.id, record, lastAssistantText);
         return;
       }
       // The thread's own agent replied: a copy's report no longer asks.
@@ -524,7 +593,7 @@ export function createCopies(
   });
 
   /** Ends a copy that went idle without a reply soon after its fork, once it is still idle 5 seconds on and has finished a turn (not one still waiting to run). */
-  function recheck(copyId: string, providerId: string): void {
+  function recheck(copyId: string): void {
     const timer = setTimeout(() => {
       rechecks.delete(timer);
       void (async () => {
@@ -534,7 +603,7 @@ export function createCopies(
           const thread = await bb.sdk.threads.get({ threadId: copyId });
           if (thread.status !== "idle") return;
           // Its reply as its events hold it: the idle came before the reply was known.
-          await endedByEvents(copyId, providerId, record);
+          await endedByEvents(copyId, record);
         } catch (cause) {
           bb.log.warn(`copy: could not check ${copyId} again: ${error(cause)}`);
         }
@@ -576,12 +645,12 @@ export function createCopies(
         try {
           const thread = await bb.sdk.threads.get({ threadId: copyId });
           if (thread.status === "idle") {
-            if (await endedByEvents(copyId, thread.providerId, record)) continue;
-            if (stale) await finish(copyId, thread.providerId, record, null);
+            if (await endedByEvents(copyId, record)) continue;
+            if (stale) await finish(copyId, record, null);
             // Its request has yet to run: it counts as running, so a look doesn't fork a second one.
             else running.set(copyId, record);
           } else if (thread.status === "error") {
-            if (stale) await finish(copyId, thread.providerId, record, null);
+            if (stale) await finish(copyId, record, null);
           } else if (!stale) running.set(copyId, record);
         } catch (cause) {
           if (stale && /not found|404/i.test(error(cause))) {

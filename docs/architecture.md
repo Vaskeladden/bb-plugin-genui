@@ -630,8 +630,12 @@ pilot stored.
     back into focus on it, and on *Update now*; a look forks one board copy
     if the thread is behind (one at a time, at most one per 10 minutes unless
     asked). The copy clears only work noted before it was forked, and only when
-    it published or found nothing changed. A deleted board copy's Claude
-    session file is deleted with it; events are read 100 a page, bb's limit.
+    it published or found nothing changed. A copy is archived when it ends.
+    A background service (at start, then hourly) deletes the board copies
+    archived for a day or more, which it tells by their `purpose` in plugin
+    metadata; Status and Ultrastatus copies stay. The day lets a usage scan
+    read the session file first. A deleted board copy's Claude session file
+    is deleted with it; events are read 100 a page, bb's limit.
 
 ## Develop
 
