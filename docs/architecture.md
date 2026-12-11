@@ -171,7 +171,15 @@ The internals behind [the README](../README.md): how agents learn the language, 
    the reply (or under *Your next move*) posts every block's answers with
    `sdk.threads.send` as the user's own message, one `Question: answer` line
    each in reading order (`core/ballot.ts`, words in `core/ballotText.ts`,
-   `lang: "nb"` on a Form for Norwegian). A `$state`'s initial value, a
+   `lang: "nb"` on a Form for Norwegian). After each block's lines comes one
+   line naming the block they answer, «Answer to form <item>#<n>» («Svar på
+   skjema …»): `<item>` is the agent message's item id, the end of BB's row
+   id (`…|item:<item>`, the `data.item.id` of its `item/completed` event), and
+   `<n>` the block's place among the message's ```ui blocks from 1 (a stored
+   `::ui` from 1001). A block outside the thread's messages (a status board,
+   a copy's report) keeps its whole id (`board:<id>#<n>`), which names no
+   message. vaskeladden-bb counts an answer to a form only from the lines of
+   the block it asked in. A `$state`'s initial value, a
    primary Button, a Plan's required steps and a Decision's leader are
    preselected and marked as recommended; every single choice gets an
    "Other" row with a text field (a Select with more than 8 options stays a

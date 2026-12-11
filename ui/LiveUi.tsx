@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { collectLoads, dataKey, evaluate, imageSearches, initialState, toMarkdownWithImages, wikiPhotos, type LoadedData, type Program } from "../core";
 import { answersText } from "../core/answers";
-import { ballotLang, collectBallot } from "../core/ballot";
+import { ballotLang, ballotSource, collectBallot } from "../core/ballot";
 import { ballotText } from "../core/ballotText";
 import { asksQuestion } from "../core/questions";
 import type { Action, Diagnostic, Value } from "../core/types";
@@ -224,6 +224,8 @@ export function LiveUi({
   const answers = useMemo<Answers>(() => (ballot === null ? composed : ballotAnswers(ballot, sent !== null)), [ballot, composed, sent]);
 
   const fence = target.kind === "thread" ? target.fence : 0;
+  // Which block its Send's lines answer: its message and its place there.
+  const answersTo = ballotSource(target.kind === "thread" ? target.messageId : "gallery", fence);
   const send = target.kind === "thread" ? target.send : null;
   const origin = target.kind === "thread" ? (target.origin ?? null) : null;
   // As text, so the block registers again only when what it would send changes.
@@ -234,6 +236,7 @@ export function LiveUi({
     return register(group, mount, {
       block: stateKey,
       fence,
+      source: answersTo,
       ballot: JSON.parse(collected),
       words,
       streaming: streaming || writing,
@@ -243,7 +246,7 @@ export function LiveUi({
       origin,
       send,
     });
-  }, [group, mount, collected, stateKey, fence, words, streaming, writing, superseded, sent, persist, origin, send]);
+  }, [group, mount, collected, stateKey, fence, answersTo, words, streaming, writing, superseded, sent, persist, origin, send]);
   // Memoized elements let React skip the tree when only a parent re-renders.
   const tree = useMemo(() => <RenderNodes nodes={roots} isolate />, [roots]);
   // Built only when the user copies: the block as it reads now, with the photos

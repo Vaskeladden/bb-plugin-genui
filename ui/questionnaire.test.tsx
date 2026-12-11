@@ -106,13 +106,19 @@ let threadId = "";
 
 const fence = (code: string): string => "```ui\n" + code + "\n```";
 
+/** BB's conversation row id of a thread's `reply`th agent message (the `message.id` slots get); its item id ends it. */
+const row = (thread: string, reply = 1): string => `${thread}:assistant:kind:assistant|turn:${thread}-t${reply}|parent:root|item:${thread}-i${reply}`;
+
+/** The line after a block's answers that says which block they answer: the reply's item id and the block, from 1. */
+const answers = (block = 1, lang: "en" | "nb" = "en", reply = 1): string => `${lang === "nb" ? "Svar på skjema" : "Answer to form"} ${threadId}-i${reply}#${block}`;
+
 /** A new thread whose newest reply holds `blocks`. */
 function reply(...blocks: string[]): string {
   threadId = `thr_q${++count}`;
   composer.threadId = threadId;
   threads[threadId] = [
     { id: `${threadId}:user:1`, role: "user", text: "What next?" },
-    { id: `${threadId}:assistant:1`, role: "assistant", text: blocks.map(fence).join("\n\n") },
+    { id: row(threadId), role: "assistant", text: blocks.map(fence).join("\n\n") },
   ];
   return threadId;
 }
@@ -123,7 +129,7 @@ async function settle(): Promise<void> {
 
 /** The reply's blocks, each its own root as BB mounts them. */
 async function inReply(...blocks: string[]): Promise<HTMLElement[]> {
-  const message = { id: `${threadId}:assistant:1`, threadId, turnId: "turn", projectId: "project" };
+  const message = { id: row(threadId), threadId, turnId: "turn", projectId: "project" };
   const roots = blocks.map(
     (code, index) => render(<SlotFence language="ui" status="closed" code={code} index={index} message={message} Original={() => <pre />} />).container,
   );
@@ -210,10 +216,10 @@ describe("a questionnaire in a reply", () => {
     reply(ASK);
     const [root] = await inReply(ASK);
     await press(send(root!));
-    expect(posted()).toBe(RECOMMENDED);
+    expect(posted()).toBe(`${RECOMMENDED}\n${answers()}`);
     expect(send(root!).textContent).toBe("Sent");
     expect(send(root!).disabled).toBe(true);
-    expect(within(root!).getByRole("status").textContent).toBe(RECOMMENDED);
+    expect(within(root!).getByRole("status").textContent).toBe(`${RECOMMENDED}\n${answers()}`);
     expect(root!.querySelector("fieldset")!.disabled).toBe(true);
     // A click on a locked choice changes nothing.
     fireEvent.click(radio(root!, /Anyone with the link/));
@@ -235,6 +241,7 @@ describe("a questionnaire in a reply", () => {
         "Who can change it?: Anyone with the link",
         "Which closed days?: Saturday, Sunday",
         "Anything else: first / second",
+        answers(),
       ].join("\n"),
     );
   });
@@ -309,7 +316,7 @@ describe("a questionnaire in a reply", () => {
     const [one, two] = await inReply(ASK, second);
     expect(within(one!).queryByRole("button", { name: "Send" })).toBeNull();
     await press(send(two!));
-    expect(posted()).toBe(`${RECOMMENDED}\nCache: In memory (recommended)`);
+    expect(posted()).toBe(`${RECOMMENDED}\n${answers(1)}\nCache: In memory (recommended)\n${answers(2)}`);
     expect(one!.querySelector("fieldset")!.disabled).toBe(true);
   });
 });
@@ -332,7 +339,7 @@ describe("DoThis", () => {
     expect(send(root!).disabled).toBe(true);
     await press(box(root!, /Approve the grant/));
     await press(send(root!));
-    expect(posted()).toBe("Do this: done 1 (not done 2)");
+    expect(posted()).toBe(`Do this: done 1 (not done 2)\n${answers()}`);
     expect((box(root!, /Approve the pull request/) as HTMLButtonElement).disabled).toBe(true);
   });
 });
@@ -351,7 +358,7 @@ describe("choice buttons and a Decision", () => {
     expect(sdk.threads.send).not.toHaveBeenCalled();
     expect(within(root!).getByRole("button", { name: /Docs/ })).toBeTruthy();
     await press(send(root!));
-    expect(posted()).toBe("Which cache?: Use Redis");
+    expect(posted()).toBe(`Which cache?: Use Redis\n${answers()}`);
   });
 
   it("waits for a pick when no button is recommended", async () => {
@@ -361,7 +368,7 @@ describe("choice buttons and a Decision", () => {
     expect(send(root!).disabled).toBe(true);
     await press(radio(root!, /Redis/));
     await press(send(root!));
-    expect(posted()).toBe("Which cache?: Redis");
+    expect(posted()).toBe(`Which cache?: Redis\n${answers()}`);
   });
 
   it("preselects a Decision's leader, with Other beside the options", async () => {
@@ -372,7 +379,7 @@ describe("choice buttons and a Decision", () => {
     expect(radio(root!, /^Other$/)).toBeTruthy();
     await press(radio(root!, /Beta/));
     await press(send(root!));
-    expect(posted()).toBe("Queue: Beta");
+    expect(posted()).toBe(`Queue: Beta\n${answers()}`);
   });
 });
 
@@ -383,7 +390,7 @@ describe("in Your next move", () => {
     expect(within(root).getAllByRole("button", { name: "Send" })).toHaveLength(1);
     expect(root.textContent).not.toContain("Sends when you pick");
     await press(send(root));
-    expect(posted()).toBe(RECOMMENDED);
+    expect(posted()).toBe(`${RECOMMENDED}\n${answers()}`);
     expect(send(root).textContent).toBe("Sent");
   });
 
@@ -394,7 +401,7 @@ describe("in Your next move", () => {
     await press(radio(root, /Redis/));
     expect(sdk.threads.send).not.toHaveBeenCalled();
     await press(send(root));
-    expect(posted()).toBe("Which cache?: Redis");
+    expect(posted()).toBe(`Which cache?: Redis\n${answers()}`);
   });
 
   it("covers two asking blocks with one Send", async () => {
@@ -403,7 +410,7 @@ describe("in Your next move", () => {
     const root = await inBox();
     expect(within(root).getAllByRole("button", { name: "Send" })).toHaveLength(1);
     await press(send(root));
-    expect(posted()).toBe(`${RECOMMENDED}\nCache: In memory (recommended)`);
+    expect(posted()).toBe(`${RECOMMENDED}\n${answers(1)}\nCache: In memory (recommended)\n${answers(2)}`);
   });
 });
 
@@ -425,7 +432,7 @@ Form([
     expect(box(root!, /^Steg 3: Send kalenderfil$/)).toBeTruthy();
     await press(send(root!));
     expect(posted()).toBe(
-      ["Steg du godtar: 1, 2 (hopper over 3)", "Hvem kan endre dagen?: Bare kunden (anbefalt)", "Hvordan skal kunden få beskjed?: Push i appen (anbefalt)"].join("\n"),
+      ["Steg du godtar: 1, 2 (hopper over 3)", "Hvem kan endre dagen?: Bare kunden (anbefalt)", "Hvordan skal kunden få beskjed?: Push i appen (anbefalt)", answers(1, "nb")].join("\n"),
     );
     expect(send(root!).textContent).toBe("Sendt");
   });
@@ -444,7 +451,7 @@ describe("one message per questionnaire", () => {
     // Nothing changes while it is on the way: it would be left out of the message.
     expect(two!.querySelector("fieldset")!.disabled).toBe(true);
     await act(async () => arrive());
-    expect(posted()).toBe(RECOMMENDED);
+    expect(posted()).toBe(`${RECOMMENDED}\n${answers()}`);
     expect(send(two!).textContent).toBe("Sent");
   });
 
@@ -471,11 +478,11 @@ describe("one message per questionnaire", () => {
       await settle();
       return container;
     };
-    const first = await show(`${id}:assistant:1`);
+    const first = await show(row(id));
     await press(radio(first, /Redis/));
     await press(send(first));
-    expect(posted()).toBe("Which cache?: Redis");
-    const next = await show(`${id}:assistant:2`);
+    expect(posted()).toBe(`Which cache?: Redis\n${answers(1001)}`);
+    const next = await show(row(id, 2));
     expect(send(next).textContent).toBe("Send");
     expect(radio(next, /Redis/).getAttribute("aria-checked")).toBe("false");
   });
@@ -508,7 +515,7 @@ describe("one message per questionnaire", () => {
     expect(box(again!, /Approve the pull request/).getAttribute("aria-checked")).toBe("true");
     expect(box(again!, /Approve the grant/).getAttribute("aria-checked")).toBe("false");
     await press(send(again!));
-    expect(posted()).toBe("Steps you accept: 1, 2 (skipping 3)\nDo this: done 3 (not done 1, 2)");
+    expect(posted()).toBe(`Steps you accept: 1, 2 (skipping 3)\nDo this: done 3 (not done 1, 2)\n${answers()}`);
   });
 
   it("lists answers picked on a component in the order they stand, not as clicked", async () => {
@@ -539,7 +546,7 @@ describe("which Buttons are a question", () => {
     expect(within(root!).getAllByRole("radiogroup", { name: "Which cache?" })).toHaveLength(1);
     await press(radio(root!, /Redis/));
     await press(send(root!));
-    expect(posted()).toBe("Which cache?: Redis");
+    expect(posted()).toBe(`Which cache?: Redis\n${answers()}`);
   });
 
   it("reads each choice beside other content as its own question, as it is drawn", async () => {
@@ -549,7 +556,7 @@ describe("which Buttons are a question", () => {
     await press(radio(root!, /In memory/));
     await press(radio(root!, /Redis/));
     await press(send(root!));
-    expect(posted()).toBe("Cache: In memory\nCache (2): Redis");
+    expect(posted()).toBe(`Cache: In memory\nCache (2): Redis\n${answers()}`);
   });
 
   it("leaves Send buttons and FollowUps beside a Form to the message field", async () => {
@@ -571,7 +578,7 @@ $who = "Me"`;
     expect(written).toContain("Show me the log");
     expect(written).toContain("What does it cost?");
     await press(send(root!));
-    expect(posted()).toBe("Who?: Me (recommended)");
+    expect(posted()).toBe(`Who?: Me (recommended)\n${answers()}`);
     // Written on purpose: the check after each test is for the questionnaire.
     composer.replace.mockClear();
   });
@@ -589,7 +596,9 @@ describe("a Decision with moved weights", () => {
     expect(radio(root!, /Beta/).getAttribute("aria-checked")).toBe("true");
     expect(radio(root!, /Alpha/).textContent).toContain("Recommended");
     await press(send(root!));
-    expect(posted()).toMatch(/^Queue: Beta \(weights: Speed 3, Cost \d+\)$/);
+    const [line, source] = posted().split("\n");
+    expect(line).toMatch(/^Queue: Beta \(weights: Speed 3, Cost \d+\)$/);
+    expect(source).toBe(answers());
   });
 
   it("sends the moved weights beside an Other, on their own line", async () => {
@@ -599,7 +608,7 @@ describe("a Decision with moved weights", () => {
     await press(radio(root!, /^Other$/));
     fireEvent.change(within(root!).getByRole("textbox", { name: "Other" }), { target: { value: "Neither" } });
     await press(send(root!));
-    expect(posted()).toMatch(/^Queue: Other: Neither\nQueue \(weights\): Speed 3, Cost \d+$/);
+    expect(posted()).toMatch(/^Queue: Other: Neither\nQueue \(weights\): Speed 3, Cost \d+\nAnswer to form thr_q\d+-i1#1$/);
   });
 
   it("uses the Form's language for its own words", async () => {
@@ -629,7 +638,7 @@ Form([OptionCards($size, [{value: "Small", title: "Small"}, {value: "Large", tit
     expect(radio(root!, /Small/).tabIndex).toBe(-1);
     fireEvent.change(within(root!).getByRole("textbox", { name: "Other" }), { target: { value: "Medium" } });
     await press(send(root!));
-    expect(posted()).toBe("How big?: Other: Medium");
+    expect(posted()).toBe(`How big?: Other: Medium\n${answers()}`);
   });
 
   it("gives bound Swatches the pill and Other of any single choice", async () => {
@@ -643,7 +652,7 @@ Form([Swatches([{name: "Blue", value: "#2563eb"}, {name: "Green", value: "#16a34
     expect(radio(root!, /Blue/).getAttribute("aria-checked")).toBe("false");
     await press(radio(root!, /Blue/));
     await press(send(root!));
-    expect(posted()).toBe("Accent: #2563eb (recommended)");
+    expect(posted()).toBe(`Accent: #2563eb (recommended)\n${answers()}`);
   });
 
   it("keeps a long Select a dropdown, with Other", async () => {
@@ -659,7 +668,7 @@ Form([Select($room, [${options}], label: "Which room?")])`;
     expect(send(root!).disabled).toBe(true);
     fireEvent.change(within(root!).getByRole("textbox", { name: "Other" }), { target: { value: "The attic" } });
     await press(send(root!));
-    expect(posted()).toBe("Which room?: Other: The attic");
+    expect(posted()).toBe(`Which room?: Other: The attic\n${answers()}`);
   });
 });
 
@@ -683,7 +692,7 @@ Card("Which way?", [
       expect(root!.querySelector("fieldset")!.disabled).toBe(false);
       fireEvent.change(within(root!).getByLabelText("Note"), { target: { value: "my answer" } });
       await press(send(root!));
-      expect(sdk.threads.send.mock.calls[1]![0].input[0]!.text).toBe("Note: my answer");
+      expect(sdk.threads.send.mock.calls[1]![0].input[0]!.text).toBe(`Note: my answer\n${answers()}`);
     } finally {
       handle.replace = composer.replace;
     }
@@ -691,7 +700,7 @@ Card("Which way?", [
 
   it("still shows a question answered before it had a Send, matched by that question", async () => {
     const answered = (question: string | null) =>
-      localStorage.setItem(`bb.genui.state:${threadId}:assistant:1#ui#0:answers`, JSON.stringify([{ question, text: "Note: earlier" }]));
+      localStorage.setItem(`bb.genui.state:${row(threadId)}#ui#0:answers`, JSON.stringify([{ question, text: "Note: earlier" }]));
     reply(WITH_SUGGESTION);
     const [first] = await inReply(WITH_SUGGESTION);
     const form = first!.querySelector("fieldset")!.getAttribute("data-genui-question")!;
@@ -717,7 +726,7 @@ describe("a Send that waits for its reply", () => {
     // No message field of that thread is on screen any more.
     composer.running = false;
     composer.threadId = "thr_elsewhere";
-    const message = { id: `${asked}:assistant:1`, threadId: asked, turnId: "turn", projectId: "project" };
+    const message = { id: row(asked), threadId: asked, turnId: "turn", projectId: "project" };
     const { container } = render(<SlotFence language="ui" status="closed" code={ASK} index={0} message={message} Original={() => <pre />} />);
     await settle();
     expect(send(container).disabled).toBe(false);
@@ -727,7 +736,7 @@ describe("a Send that waits for its reply", () => {
   const directive = `::ui{id="abcde12345"}`;
 
   function stored_ui() {
-    const message = { id: `${threadId}:assistant:1`, threadId, turnId: "turn", projectId: "project" };
+    const message = { id: row(threadId), threadId, turnId: "turn", projectId: "project" };
     return render(<UiDirective attributes={{ id: "abcde12345" }} source={directive} message={message} openWorkspaceFile={null} />).container;
   }
 
@@ -760,8 +769,8 @@ describe("a Send that waits for its reply", () => {
     expect(inline.textContent).toContain("Answer in Your next move below");
     await press(radio(moves, /Redis/));
     await press(send(moves));
-    expect(posted()).toBe("Which cache?: Redis");
-    expect(localStorage.getItem(`bb.genui.state:abcde12345@${threadId}:assistant:1:sent`)).toContain("Redis");
+    expect(posted()).toBe(`Which cache?: Redis\n${answers(1001)}`);
+    expect(localStorage.getItem(`bb.genui.state:abcde12345@${row(threadId)}:sent`)).toContain("Redis");
   });
 });
 
@@ -781,7 +790,7 @@ describe("a stored UI that cannot be fetched", () => {
     stored.source = CACHE;
     stored.fails = true;
     const [root] = await inReply(ASK);
-    const message = { id: `${threadId}:assistant:1`, threadId, turnId: "turn", projectId: "project" };
+    const message = { id: row(threadId), threadId, turnId: "turn", projectId: "project" };
     const { container } = render(<UiDirective attributes={{ id: "abcde12345" }} source={directive} message={message} openWorkspaceFile={null} />);
     await settle();
     expect(send(root!).disabled).toBe(true);
@@ -827,7 +836,7 @@ describe("two stored UIs in one reply", () => {
     await settle();
     await press(radio(moves, /Redis/));
     await press(send(moves));
-    expect(posted()).toBe("Which cache?: Redis\nWhich queue?: none");
+    expect(posted()).toBe(`Which cache?: Redis\n${answers(1001)}\nWhich queue?: none\n${answers(1002)}`);
   });
 });
 
@@ -838,7 +847,7 @@ describe("a question reached through $state", () => {
     const [root] = await inReply(code);
     await press(radio(root!, /Approve/));
     await press(send(root!));
-    expect(posted()).toBe("Deploy?: Approve");
+    expect(posted()).toBe(`Deploy?: Approve\n${answers()}`);
   });
 });
 
@@ -857,7 +866,7 @@ describe("ids on tasks and steps with the same title", () => {
     cleanup();
     const [again] = await inReply(after);
     await press(send(again!));
-    expect(posted()).toBe("Steps you accept: 2 (skipping 1)\nDo this: done 1 (not done 2)");
+    expect(posted()).toBe(`Steps you accept: 2 (skipping 1)\nDo this: done 1 (not done 2)\n${answers()}`);
   });
 });
 
