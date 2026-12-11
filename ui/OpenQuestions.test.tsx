@@ -130,8 +130,13 @@ afterEach(() => {
 describe("questionBlocks", () => {
   it("keeps the blocks that ask, with the index BB gives them among the reply's ui blocks", () => {
     expect(questionBlocks("m1", `Results first.\n\n${REPORT}\n\nThen:\n\n${ASK}`)).toEqual([
-      { messageId: "m1", index: 1, code: 'Card("Caching", [Button("Use in memory"), Button("Use Redis")])' },
+      { messageId: "m1", index: 1, place: 1, code: 'Card("Caching", [Button("Use in memory"), Button("Use Redis")])' },
     ]);
+  });
+
+  it("keys a block after a quoted ```ui by BB's renderer index, as the reply does, and names it by its findFences place", () => {
+    const text = `> \`\`\`ui\n> Text("quoted")\n> \`\`\`\n\n${ASK}`;
+    expect(questionBlocks("m1", text)).toEqual([{ messageId: "m1", index: 1, place: 0, code: 'Card("Caching", [Button("Use in memory"), Button("Use Redis")])' }]);
   });
 
   it("finds nothing in prose, in other code, or in a block that does not compile", () => {

@@ -187,10 +187,18 @@ The internals behind [the README](../README.md): how agents learn the language, 
    inside another, behind a quote (`> ```ui`) or indented 4 spaces or more is
    not one. `<n>` = 1 + the number of `ui` fences before it. A block in the
    chat gets BB's renderer `index`, which counts what BB's Markdown renders
-   (a quoted ```ui too), so its Send reads the finished reply's text from the
-   timeline (`ui/replyText.ts`), holding the Send meanwhile, and finds its
-   place there (`uiFencePlace`). When the text does not have it as such a
-   fence, the line ends `#?`, which names no block. A stored `::ui` is
+   (a ```ui in a quote or a list item too), so its Send reads the finished
+   reply's text from the timeline (`ui/replyText.ts`, given up after
+   `READ_TIMEOUT_MS` per read; after three failed reads the Send says a part
+   is missing), holding the Send meanwhile, and finds its place there
+   (`uiFencePlace`): `renderedUiFences` lists the blocks BB renders, with
+   each line's container markers and the opening fence's indent taken off as
+   BB does, and the block at the renderer index (else the nearest with the
+   same code) gives its `findFences` place. A block `findFences` does not
+   count takes no number: its line ends `#?`, which names no block. A block's
+   state and Your next move's key use BB's renderer index in the chat and in
+   Your next move alike (`renderedIndex`); only the Send's `#n` uses the
+   `findFences` place. A stored `::ui` is
    numbered from 1001 in the order this page met the reply's directives,
    which no reader of the text can reproduce: a consumer never accepts
    `<n>` above 1000. A block outside the thread's messages (a status board,

@@ -4,6 +4,7 @@
 // its Send names it by.
 import { useEffect, useState } from "react";
 import { useSdk, type PluginBrowserBbSdk as Sdk } from "@get-bb/plugin-sdk/app";
+import { rendersUi } from "../core/fences";
 
 /** The most turns one timeline page is asked for. */
 export const MAX_TURNS = 24;
@@ -16,6 +17,8 @@ const MAX_PAGES = 4;
 const RETRY_DELAY_MS = 4_000;
 const SLOW_RETRY_MS = 30_000;
 const MAX_ATTEMPTS = 3;
+/** A read that has not answered by then failed: the Send says a part is missing instead of waiting for good. */
+export const READ_TIMEOUT_MS = 10_000;
 /** Finished replies' texts do not change: each is read once per page. */
 const MAX_KEPT = 200;
 
@@ -46,10 +49,21 @@ const reading = new Map<string, Promise<string | undefined>>();
 function readReply(sdk: Sdk, threadId: string, messageId: string): Promise<string | undefined> {
   let read = reading.get(messageId);
   if (read === undefined) {
-    // Not aborted with one block: another may wait on the same read.
-    read = replyTexts(sdk, threadId, new Set([messageId]), MAX_TURNS, new AbortController().signal)
+    // Not aborted with one block: another may wait on the same read. Only the timeout aborts it.
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        abort.abort();
+        reject(new Error(`The reply's text did not come within ${READ_TIMEOUT_MS / 1000} s`));
+      }, READ_TIMEOUT_MS);
+    });
+    read = Promise.race([replyTexts(sdk, threadId, new Set([messageId]), MAX_TURNS, abort.signal), timeout])
       .then((texts) => texts.get(messageId))
-      .finally(() => reading.delete(messageId));
+      .finally(() => {
+        clearTimeout(timer);
+        reading.delete(messageId);
+      });
     reading.set(messageId, read);
   }
   return read;
@@ -65,29 +79,22 @@ export type ReplyText =
   /** `text` null: the reply is not on the pages read. */
   | { readonly status: "ready"; readonly text: string | null };
 
-/** Lines as compared: no quote markers or indent before, no blank space after. */
-const bare = (text: string): string =>
-  text
-    .replace(/\r/g, "")
-    .split("\n")
-    .map((line) => line.replace(/^[ \t>]+/, "").replace(/\s+$/, ""))
-    .join("\n")
-    .trim();
-
 /**
  * The text of reply `messageId` with the ```ui block `body` in it, read once
  * `wanted` (its turn finished). A read that fails, misses the reply or has
  * not the block yet (a reply read before its text was whole) is tried again;
  * after a few tries a reply still without the block is "ready" with what was
- * read, and a read that keeps failing is "failing" and keeps being tried,
- * slower.
+ * read, and a read that keeps failing or does not answer within
+ * `READ_TIMEOUT_MS` is "failing" and keeps being tried, slower.
  */
 export function useReplyText(threadId: string, messageId: string, wanted: boolean, body: string): ReplyText {
   const sdk = useSdk();
   const [, setRead] = useState(0);
   const [attempt, setAttempt] = useState(0);
+  const [failed, setFailed] = useState(false);
   const cached = kept.get(messageId);
-  const whole = cached === undefined ? false : cached !== null && bare(cached).includes(bare(body));
+  // The same match uiFencePlace makes (core/fences.ts): a text that renders the block is read whole.
+  const whole = cached === undefined ? false : cached !== null && rendersUi(cached, body);
   const settled = whole || (cached !== undefined && attempt >= MAX_ATTEMPTS);
   useEffect(() => {
     if (!wanted || settled) return;
@@ -99,14 +106,17 @@ export function useReplyText(threadId: string, messageId: string, wanted: boolea
     readReply(sdk, threadId, messageId).then(
       (text) => {
         if (!live) return;
-        const found = text !== undefined && bare(text).includes(bare(body));
+        const found = text !== undefined && rendersUi(text, body);
         if (!found && attempt + 1 < MAX_ATTEMPTS) return again();
         keep(messageId, text ?? null);
         setAttempt((count) => Math.max(count, found ? count : MAX_ATTEMPTS));
         setRead((count) => count + 1);
       },
       () => {
-        if (live) again();
+        if (!live) return;
+        // The last quick try failed too: the Send says a part is missing, and the reads go on, slower.
+        if (attempt + 1 >= MAX_ATTEMPTS) setFailed(true);
+        again();
       },
     );
     return () => {
@@ -116,5 +126,5 @@ export function useReplyText(threadId: string, messageId: string, wanted: boolea
   }, [sdk, threadId, messageId, wanted, settled, attempt, body]);
   if (!wanted) return { status: "off" };
   if (settled) return { status: "ready", text: cached ?? null };
-  return { status: attempt >= MAX_ATTEMPTS ? "failing" : "reading" };
+  return { status: failed ? "failing" : "reading" };
 }

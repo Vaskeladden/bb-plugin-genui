@@ -77,6 +77,7 @@ export const Fence = memo(function Fence({
   messageId,
   fence,
   rendered = false,
+  place,
   actions,
   origin,
 }: {
@@ -97,6 +98,8 @@ export const Fence = memo(function Fence({
    * Without it, `fence` already is that place (a board, Your next move).
    */
   rendered?: boolean;
+  /** The block's `findFences` place when `fence` is not it and the caller knows it (Your next move numbers by BB's renderer too). */
+  place?: number;
   actions: ThreadActions;
   /** For a block outside the chat (a status board): the line written above its answers, saying where they come from. */
   origin?: string;
@@ -114,6 +117,7 @@ export const Fence = memo(function Fence({
       messageId={messageId}
       fence={fence}
       rendered={rendered}
+      place={place}
       actions={actions}
       origin={origin}
     />
@@ -187,6 +191,7 @@ function UiFence({
   messageId,
   fence,
   rendered,
+  place: known,
   actions,
   origin,
 }: {
@@ -197,6 +202,7 @@ function UiFence({
   messageId: string;
   fence: number;
   rendered: boolean;
+  place: number | undefined;
   actions: ThreadActions;
   origin: string | undefined;
 }) {
@@ -214,7 +220,8 @@ function UiFence({
   const writing = useReplyWriting(threadId, messageId);
   // A finished reply's asking block reads the reply's text for the place its Send names; one the thread moved past sends nothing.
   const asking = useMemo(() => shown?.program != null && asksQuestion(shown.program), [shown]);
-  const place = useFencePlace(threadId, messageId, fence, code, rendered && complete && !writing && asking && superseded !== true);
+  const read = useFencePlace(threadId, messageId, fence, code, known === undefined && rendered && complete && !writing && asking && superseded !== true);
+  const place = known ?? read;
   const answers = useAnswerTarget(threadId, messageId, fence, actions, origin, place);
   const openFile = useCallback((path: string, line?: number) => actions.openFile(threadId, path, line), [actions, threadId]);
   // Your next move shows finished replies only, and a board's blocks (they have an origin) are no reply.

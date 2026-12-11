@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OpenQuestionsBanner } from "./OpenQuestions";
 import { SlotFence } from "./SlotFence";
 import { UiDirective } from "./UiDirective";
+import { READ_TIMEOUT_MS } from "./replyText";
 
 declare const jsdom: { window: Window };
 
@@ -351,6 +352,37 @@ describe("the block a Send names", () => {
     const root = await rendered(quoted, CACHE, 0);
     await press(send(root));
     expect(posted()).toBe(`Cache: In memory (recommended)\nAnswer to form ${threadId}-i1#?`);
+  });
+
+  it("is one block in the reply and in Your next move after a quoted ```ui, with one key and one place", async () => {
+    const quoted = ["> ```ui", `> Text("an example")`, "> ```"].join("\n");
+    const chat = await rendered([quoted, "```ui", CACHE, "```"].join("\n"), CACHE, 1);
+    const root = await inBox();
+    // The reply's copy folds: Your next move shows the same block, by BB's renderer index.
+    expect(chat.textContent).toContain("Answer in Your next move below");
+    expect(within(root).getAllByRole("button", { name: "Send" })).toHaveLength(1);
+    await press(send(root));
+    expect(posted()).toBe(`Cache: In memory (recommended)\n${answers(1)}`);
+  });
+
+  it("says a part is missing when the reply's text never comes, instead of holding the Send for good", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const timeline = sdk.threads.timeline;
+    sdk.threads.timeline = () => new Promise(() => {});
+    try {
+      const root = await rendered(["```ui", CACHE, "```"].join("\n"), CACHE, 0);
+      expect(send(root).disabled).toBe(true);
+      for (const ms of [READ_TIMEOUT_MS, 4_000, READ_TIMEOUT_MS, 4_000, READ_TIMEOUT_MS]) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+        await settle();
+      }
+      expect(send(root).disabled).toBe(true);
+      expect(root.textContent).toContain("A part of this reply could not be loaded");
+    } finally {
+      sdk.threads.timeline = timeline;
+    }
   });
 
   it("holds the Send until the reply's text is read", async () => {

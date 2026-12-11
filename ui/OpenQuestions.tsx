@@ -18,7 +18,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactElement, type R
 import { useComposer, useRealtime, useRpc, useSdk } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@/components/ui/icon";
 import { compile } from "../core";
-import { storedUiIds } from "../core/fences";
+import { renderedIndex, storedUiIds } from "../core/fences";
 import { boardSegments } from "../core/board";
 import { asksQuestion } from "../core/questions";
 import { BOARD_COPY_CHANNEL } from "../board-channel";
@@ -38,8 +38,14 @@ import { useOpenReplies } from "./useSuperseded";
 /** One ```ui block of a reply that asks the user something. */
 export interface QuestionBlock {
   readonly messageId: string;
-  /** The block's index among the message's ```ui blocks, as BB counts them; a stored UI's is its own (ui/storedUi.ts). */
+  /**
+   * The block's index among the message's ```ui blocks as BB's renderer counts
+   * them (a quoted one too), so its state key and Your next move's key are
+   * the reply's own (ui/SlotFence.tsx); a stored UI's is its own (ui/storedUi.ts).
+   */
   readonly index: number;
+  /** Its place among the ```ui fences `findFences` counts, which its Send names it by (core/fences.ts `uiFencePlace`); none for a stored UI. */
+  readonly place?: number;
   /** A stored `::ui` (ui/UiDirective.tsx): its id. */
   readonly stored?: string;
   readonly code: string;
@@ -54,7 +60,8 @@ export function questionBlocks(messageId: string, text: string): QuestionBlock[]
   return boardSegments(text).flatMap((segment) => {
     if (segment.kind !== "block" || segment.language !== "ui") return [];
     const { program } = compile(segment.code);
-    return program !== null && asksQuestion(program) ? [{ messageId, index: segment.index, code: segment.code }] : [];
+    // boardSegments numbers a block by findFences; the reply in the chat by BB's renderer, which also counts a quoted ```ui.
+    return program !== null && asksQuestion(program) ? [{ messageId, index: renderedIndex(text, segment.index), place: segment.index, code: segment.code }] : [];
   });
 }
 
@@ -305,6 +312,7 @@ function OpenQuestions({ threadId, running }: { threadId: string; running: boole
                     threadId={threadId}
                     messageId={block.messageId}
                     fence={block.index}
+                    place={block.place}
                     actions={actions}
                     origin={block.origin}
                   />

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { uiFencePlace } from "./fences";
+import { renderedIndex, rendersUi, uiFencePlace } from "./fences";
 
 const FORM = `Card("Deploy?", [Buttons(["Yes", "No"])])`;
 
@@ -39,5 +39,31 @@ describe("uiFencePlace", () => {
   it("has no place for a form after an unclosed fence, which runs to the end", () => {
     const text = ["```", "unclosed", "```ui", FORM, "```"].join("\n");
     expect(uiFencePlace(text, 0, FORM)).toBeNull();
+  });
+
+  it("compares a block in a list item without the indent BB's Markdown takes off", () => {
+    const code = `Card("Deploy?", [\n  Buttons(["Yes", "No"])\n])`;
+    const indented = (by: string) => code.split("\n").map((line) => by + line).join("\n");
+    // Three spaces: findFences counts it, and BB hands over the code without them.
+    const counted = ["1. Ship it?", `   \`\`\`ui`, indented("   "), "   ```"].join("\n");
+    expect(uiFencePlace(counted, 0, code)).toBe(0);
+    expect(rendersUi(counted, code)).toBe(true);
+    // Four: BB renders it, findFences does not count it, and the reply's text holds it, so it is read once.
+    const deeper = ["- Ship it?", "", `    \`\`\`ui`, indented("    "), "    ```"].join("\n");
+    expect(uiFencePlace(deeper, 0, code)).toBeNull();
+    expect(rendersUi(deeper, code)).toBe(true);
+    // A body that keeps more indent than the fence's is not the same code.
+    expect(rendersUi(["```ui", indented("  "), "```"].join("\n"), code)).toBe(false);
+  });
+
+  it("gives a quoted copy of the same block no number, and each counted copy its own", () => {
+    const text = ["> ```ui", `> ${FORM}`, "> ```", "", "```ui", FORM, "```", "", "```ui", FORM, "```"].join("\n");
+    expect([0, 1, 2].map((rendered) => uiFencePlace(text, rendered, FORM))).toEqual([null, 0, 1]);
+    expect([0, 1].map((place) => renderedIndex(text, place))).toEqual([1, 2]);
+  });
+
+  it("ends a quoted fence where its quote ends, and reads the next line again", () => {
+    const text = ["> ```ui", `> Text("open")`, "```ui", FORM, "```"].join("\n");
+    expect(uiFencePlace(text, 1, FORM)).toBe(0);
   });
 });
