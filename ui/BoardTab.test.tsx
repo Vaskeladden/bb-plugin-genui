@@ -632,6 +632,8 @@ describe("going on with the work from the board", () => {
     await settle();
     expect(bb.send).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(bb.send.mock.calls[0])).toMatch(/From the status board «Launch», version 1 of [^\\]+:\\nNext: Wait/);
+    // It names the board's block, which no message of the thread is: an answer to a form never counts from it.
+    expect(JSON.stringify(bb.send.mock.calls[0])).toMatch(/\\nNext: Wait\\nAnswer to form board:asked#1"/);
     expect(composer.draft.text).toBe("");
   });
 });

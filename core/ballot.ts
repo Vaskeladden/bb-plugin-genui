@@ -4,6 +4,7 @@
 // Decision and each run of choice Buttons. Read from the evaluated tree plus
 // what the user picked outside `$state` (Picks), so hidden tabs count too.
 import { ballotText, type BallotText, type Lang } from "./ballotText";
+import { quoteSourceLines } from "./sourceLine";
 import { drawsAlone, isButtonQuestion, siblingRuns, type Sibling } from "./buttons";
 import { COMPONENTS, type ComponentName } from "./catalog";
 import { readDecision, rankOptions, leaderMargin, readPlan, round } from "./decisions";
@@ -74,9 +75,9 @@ function isBinding(value: Value | undefined): value is Binding {
   return typeof value === "object" && value !== null && "kind" in value && value.kind === "binding";
 }
 
-/** One line: line breaks become " / ", so every answer stays on its question's line. */
-function oneLine(text: string): string {
-  return text.trim().replace(/\s*[\r\n]+\s*/g, " / ");
+/** One line: every run of line terminators becomes " / ", so every answer stays on its question's line. */
+export function oneLine(text: string): string {
+  return text.replace(/^[\s\u0085]+|[\s\u0085]+$/gu, "").replace(/[^\S\r\n\v\f\u2028\u2029]*[\r\n\v\f\u0085\u2028\u2029][\s\u0085]*/gu, " / ");
 }
 
 /** A value as message text; "" when empty. */
@@ -384,15 +385,61 @@ export function collectBallot(
   return { lines: walk.lines, answered: walk.answered, blank: walk.blank, questions: walk.questions };
 }
 
-/** The message: one `Question: answer` line each, a repeated question numbered. */
-export function ballotMessage(lines: readonly BallotLine[]): string {
-  const used = new Map<string, number>();
-  return lines
-    .map(({ label, answer }) => {
+/**
+ * The agent message's item id in BB's conversation row id (the `message.id` a
+ * fence renderer gets, `<thread>:assistant:kind:assistant|turn:<turn>|parent:<parent>|item:<item>`):
+ * the `data.item.id` of the message's `item/completed` event, which a plugin
+ * server reads with `threads.events.list`.
+ */
+const ROW_ITEM = /\|item:([A-Za-z0-9._-]+)$/;
+
+/**
+ * Which block a Send's lines answer: `<message>#<n>`. The message is its item
+ * id; a block not in a thread message (a status board's `board:<id>`, a
+ * background copy's `copy:<id>`) or a row id of another shape keeps its whole
+ * id, without spaces, which no thread message's item id can be.
+ *
+ * `place` is the block's place among the message text's top-level ```ui
+ * fences as `findFences` (core/fences.ts) finds them, from 0; `n` counts from
+ * 1. A stored `::ui` passes 1000 and up (ui/storedUi.ts): its `n` (1001 and
+ * up) is the order this page met its directives in, which no reader of the
+ * text can reproduce, so a consumer never accepts an `n` above 1000. Null: the
+ * block is no such fence (BB rendered a ```ui findFences does not count, such
+ * as one in a quote), or the message text could not be found; it is named
+ * `#?`, which names no block.
+ */
+export function ballotSource(messageId: string, place: number | null): string {
+  const message = ROW_ITEM.exec(messageId)?.[1] ?? messageId.replace(/\s+/g, "");
+  return `${message}#${place === null ? "?" : place + 1}`;
+}
+
+/** One block's part of a Send: its answers, the block they answer (`ballotSource`), and its words. */
+export interface BallotPart {
+  readonly lines: readonly BallotLine[];
+  readonly source: string;
+  readonly words: BallotText;
+}
+
+/**
+ * The message: one `Question: answer` line each, a question repeated within
+ * a block numbered («Cache (2)»), and after each block's answers the line that
+ * says which block they answer («Answer to form <message>#<n>»). Every line is
+ * one line, so no answer and no `origin` (the line above answers from outside
+ * the chat) can put a line of its own in the message, and one that starts as
+ * a source line is quoted (core/sourceLine.ts): the source lines are the only
+ * lines that do.
+ */
+export function ballotMessage(parts: readonly BallotPart[], origin: string | null = null): string {
+  const lines = origin === null ? [] : [quoteSourceLines(oneLine(origin))];
+  for (const { lines: answers, source, words } of parts) {
+    const used = new Map<string, number>();
+    for (const { label, answer } of answers) {
       const name = oneLine(label).replace(/\s*:$/, "");
       const count = (used.get(name) ?? 0) + 1;
       used.set(name, count);
-      return `${count === 1 ? name : `${name} (${count})`}: ${answer}`;
-    })
-    .join("\n");
+      lines.push(quoteSourceLines(`${count === 1 ? name : `${name} (${count})`}: ${oneLine(answer)}`));
+    }
+    lines.push(`${words.answerTo} ${source}`);
+  }
+  return lines.join("\n");
 }

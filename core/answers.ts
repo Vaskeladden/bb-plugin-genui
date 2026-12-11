@@ -2,6 +2,7 @@
 // read, and how their text (the "answers block") is kept in the user's
 // composer draft without ever touching what the user wrote around it. The
 // store and the composer calls are in ui/answerSheet.ts.
+import { quoteSourceLines } from "./sourceLine";
 
 /** One staged answer and where its question sits in the conversation. */
 export interface StagedEntry {
@@ -45,7 +46,8 @@ export function orderEntries<E extends StagedEntry>(entries: readonly E[]): E[] 
  * The answers block for these entries: one line (a Form's several) per
  * answer in reply order; null when there is none. Answers to replies come
  * first, as they read on from the chat; answers from another source follow,
- * each source under its own `origin` line.
+ * each source under its own `origin` line. No line of it reads as a Send's
+ * source line (core/sourceLine.ts): only a questionnaire's Send writes one.
  */
 export function answersText(entries: readonly StagedEntry[]): string | null {
   const answered = orderEntries(entries).filter((entry) => entry.text.trim() !== "");
@@ -55,7 +57,7 @@ export function answersText(entries: readonly StagedEntry[]): string | null {
   for (const origin of new Set(answered.flatMap((entry) => originOf(entry) ?? []))) {
     lines.push(origin, ...answered.filter((entry) => originOf(entry) === origin).map((entry) => entry.text.trim()));
   }
-  return lines.join("\n");
+  return quoteSourceLines(lines.join("\n"));
 }
 
 /** A mention pill's place in the draft text (UTF-16 offsets). */

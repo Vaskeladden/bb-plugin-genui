@@ -1,13 +1,17 @@
 // One fenced block in an assistant reply: ```ui renders the spec language
 // through LiveUi, ```app renders a sandboxed HTML app. The BB fence slot
 // (SlotFence) and the Status board mount this, so they behave the same.
-import { memo, useCallback, useContext, useMemo, useRef } from "react";
+import { memo, useCallback, useContext, useLayoutEffect, useMemo, useRef } from "react";
 import { useBbNavigate, useComposers, useSdk, type ExperimentalLiveFileTarget } from "@get-bb/plugin-sdk/app";
 import { compileStreaming } from "../core";
+import { uiFencePlace } from "../core/fences";
+import { asksQuestion } from "../core/questions";
 import { fileOpenTarget, THREAD_STORAGE_PREFIX } from "../core/file-target";
 import { useAnswerComposers } from "./answerSheet";
 import { AppBlock } from "./AppBlock";
+import { holdGroup } from "./ballot";
 import { LiveUi, RenderFailure, type AnswerTarget } from "./LiveUi";
+import { useReplyText } from "./replyText";
 import { InNextMoveContext } from "./runtime";
 import { useAssetLoader, useAudioLoader, useImageLoader, useLoadedData, useTextLoader } from "./useLoadedData";
 import { useReplyIndex, useReplyWriting, useSuperseded } from "./useSuperseded";
@@ -72,6 +76,8 @@ export const Fence = memo(function Fence({
   threadId,
   messageId,
   fence,
+  rendered = false,
+  place,
   actions,
   origin,
 }: {
@@ -85,6 +91,15 @@ export const Fence = memo(function Fence({
   messageId: string;
   /** The block's index among the message's blocks of its language. */
   fence: number;
+  /**
+   * `fence` is BB's renderer index (SlotFence), which counts fences
+   * `findFences` does not: a ```ui block's Send then reads the reply's text
+   * to name it by its `findFences` place (core/fences.ts `uiFencePlace`).
+   * Without it, `fence` already is that place (a board, Your next move).
+   */
+  rendered?: boolean;
+  /** The block's `findFences` place when `fence` is not it and the caller knows it (Your next move numbers by BB's renderer too). */
+  place?: number;
   actions: ThreadActions;
   /** For a block outside the chat (a status board): the line written above its answers, saying where they come from. */
   origin?: string;
@@ -101,6 +116,8 @@ export const Fence = memo(function Fence({
       threadId={threadId}
       messageId={messageId}
       fence={fence}
+      rendered={rendered}
+      place={place}
       actions={actions}
       origin={origin}
     />
@@ -108,12 +125,39 @@ export const Fence = memo(function Fence({
 });
 
 /** Where a block's answers go in its thread (see AnswerTarget), for ```ui blocks and apps alike. */
-function useAnswerTarget(threadId: string, messageId: string, fence: number, actions: ThreadActions, origin: string | undefined): AnswerTarget {
+function useAnswerTarget(
+  threadId: string,
+  messageId: string,
+  fence: number,
+  actions: ThreadActions,
+  origin: string | undefined,
+  place?: number | null,
+): AnswerTarget {
   const reply = useReplyIndex(threadId, messageId);
   return useMemo<AnswerTarget>(
-    () => ({ kind: "thread", threadId, messageId, fence, reply, origin, send: (text) => actions.send(threadId, text) }),
-    [threadId, messageId, fence, reply, origin, actions],
+    () => ({ kind: "thread", threadId, messageId, fence, place, reply, origin, send: (text) => actions.send(threadId, text) }),
+    [threadId, messageId, fence, place, reply, origin, actions],
   );
+}
+
+/**
+ * A rendered asking block's place among its reply's ```ui fences as
+ * `findFences` counts them, read from the finished reply's text: undefined
+ * when not needed (`fence` is that place) or not read yet, null when the
+ * reply or the block is not found there, or the read gave up. While the
+ * text is on its way the reply's Send waits (ui/ballot.ts `holdGroup`); once
+ * the read gives up the Send goes ahead and names the block `#?`, and a later
+ * read that comes through names it after all.
+ */
+function useFencePlace(threadId: string, messageId: string, fence: number, code: string, wanted: boolean): number | null | undefined {
+  const reply = useReplyText(threadId, messageId, wanted, code);
+  const waiting = reply.status === "reading";
+  useLayoutEffect(() => (waiting ? holdGroup(`${threadId}\n${messageId}`, false) : undefined), [waiting, threadId, messageId]);
+  return useMemo(() => {
+    if (reply.status === "failing") return null;
+    if (reply.status !== "ready") return undefined;
+    return reply.text === null ? null : uiFencePlace(reply.text, fence, code);
+  }, [reply, fence, code]);
 }
 
 function AppFence({
@@ -148,6 +192,8 @@ function UiFence({
   threadId,
   messageId,
   fence,
+  rendered,
+  place: known,
   actions,
   origin,
 }: {
@@ -157,6 +203,8 @@ function UiFence({
   threadId: string;
   messageId: string;
   fence: number;
+  rendered: boolean;
+  place: number | undefined;
   actions: ThreadActions;
   origin: string | undefined;
 }) {
@@ -170,10 +218,14 @@ function UiFence({
   const readText = useTextLoader({ threadId }, stateKey);
   const loadAudio = useAudioLoader({ threadId });
   const loadAsset = useAssetLoader({ threadId });
-  const answers = useAnswerTarget(threadId, messageId, fence, actions, origin);
-  const openFile = useCallback((path: string, line?: number) => actions.openFile(threadId, path, line), [actions, threadId]);
   const superseded = useSuperseded(threadId, messageId);
   const writing = useReplyWriting(threadId, messageId);
+  // A finished reply's asking block reads the reply's text for the place its Send names; one the thread moved past sends nothing.
+  const asking = useMemo(() => shown?.program != null && asksQuestion(shown.program), [shown]);
+  const read = useFencePlace(threadId, messageId, fence, code, known === undefined && rendered && complete && !writing && asking && superseded !== true);
+  const place = known ?? read;
+  const answers = useAnswerTarget(threadId, messageId, fence, actions, origin, place);
+  const openFile = useCallback((path: string, line?: number) => actions.openFile(threadId, path, line), [actions, threadId]);
   // Your next move shows finished replies only, and a board's blocks (they have an origin) are no reply.
   const inNextMove = useContext(InNextMoveContext);
   const motion = useMotionScope();

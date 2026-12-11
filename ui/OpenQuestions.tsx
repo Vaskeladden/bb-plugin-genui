@@ -15,10 +15,10 @@
 // a background copy wrote (copies.ts) asks here too, until the thread's own
 // agent replies; its answer says which report it answers.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactElement, type RefObject } from "react";
-import { useComposer, useRealtime, useRpc, useSdk, type PluginBrowserBbSdk as Sdk } from "@get-bb/plugin-sdk/app";
+import { useComposer, useRealtime, useRpc, useSdk } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@/components/ui/icon";
 import { compile } from "../core";
-import { storedUiIds } from "../core/fences";
+import { renderedIndex, storedUiIds } from "../core/fences";
 import { boardSegments } from "../core/board";
 import { asksQuestion } from "../core/questions";
 import { BOARD_COPY_CHANNEL } from "../board-channel";
@@ -29,6 +29,7 @@ import { SendOutsideContext } from "./ballot";
 import { InNextMoveContext } from "./runtime";
 import { storedIndex, storedStateKey } from "./storedUi";
 import { BallotSend } from "./components/questionnaire";
+import { MAX_TURNS, replyTexts } from "./replyText";
 import { nextMoveKey, showInNextMove } from "./nextMove";
 import { openFromNothing } from "./components/motion";
 import type { OpenReplies } from "./supersession";
@@ -37,8 +38,14 @@ import { useOpenReplies } from "./useSuperseded";
 /** One ```ui block of a reply that asks the user something. */
 export interface QuestionBlock {
   readonly messageId: string;
-  /** The block's index among the message's ```ui blocks, as BB counts them; a stored UI's is its own (ui/storedUi.ts). */
+  /**
+   * The block's index among the message's ```ui blocks as BB's renderer counts
+   * them (a quoted one too), so its state key and Your next move's key are
+   * the reply's own (ui/SlotFence.tsx); a stored UI's is its own (ui/storedUi.ts).
+   */
   readonly index: number;
+  /** Its place among the ```ui fences `findFences` counts, which its Send names it by (core/fences.ts `uiFencePlace`); none for a stored UI. */
+  readonly place?: number;
   /** A stored `::ui` (ui/UiDirective.tsx): its id. */
   readonly stored?: string;
   readonly code: string;
@@ -53,7 +60,8 @@ export function questionBlocks(messageId: string, text: string): QuestionBlock[]
   return boardSegments(text).flatMap((segment) => {
     if (segment.kind !== "block" || segment.language !== "ui") return [];
     const { program } = compile(segment.code);
-    return program !== null && asksQuestion(program) ? [{ messageId, index: segment.index, code: segment.code }] : [];
+    // boardSegments numbers a block by findFences; the reply in the chat by BB's renderer, which also counts a quoted ```ui.
+    return program !== null && asksQuestion(program) ? [{ messageId, index: renderedIndex(text, segment.index), place: segment.index, code: segment.code }] : [];
   });
 }
 
@@ -110,14 +118,6 @@ function useCopyQuestions(threadId: string, running: boolean): readonly Question
   return blocks.threadId === threadId ? blocks.blocks : NO_BLOCKS;
 }
 
-/** The most turns one timeline page is asked for. */
-const MAX_TURNS = 24;
-/**
- * Pages read for one set of replies: BB's newest page holds the running turn
- * only, whatever is asked for, and the pages before it the turns asked for.
- * A reply older than these stays in the chat only.
- */
-const MAX_PAGES = 4;
 /** A finished reply's text does not change: its question blocks are read once per page. */
 const MAX_REMEMBERED = 500;
 const RETRY_DELAY_MS = 4_000;
@@ -130,24 +130,6 @@ function remember(messageId: string, blocks: readonly QuestionBlock[]): void {
   while (remembered.size > MAX_REMEMBERED) remembered.delete(remembered.keys().next().value!);
 }
 
-/** A page of BB's timeline, read without a change tag. */
-type Timeline = Awaited<ReturnType<Sdk["threads"]["timeline"]>>;
-
-/** The text of the replies in `wanted` (taken out of it as they are found), from the thread's newest timeline pages. */
-async function replyTexts(sdk: Sdk, threadId: string, wanted: Set<string>, turns: number, signal: AbortSignal): Promise<Map<string, string>> {
-  const texts = new Map<string, string>();
-  let before: { beforeAnchorId: string; beforeAnchorSeq: string } | undefined;
-  for (let page = 0; page < MAX_PAGES && wanted.size > 0; page++) {
-    const read: Timeline = await sdk.threads.timeline({ threadId, segmentLimit: String(turns), deferContent: "true", signal, ...before });
-    for (const row of read.rows) {
-      if (row.kind === "conversation" && row.role === "assistant" && wanted.delete(row.id)) texts.set(row.id, row.text);
-    }
-    const older = read.timelinePage?.olderCursor;
-    if (older == null) break;
-    before = { beforeAnchorId: older.anchorId, beforeAnchorSeq: String(older.anchorSeq) };
-  }
-  return texts;
-}
 
 /**
  * The question blocks of the newest reply in `replies` that asks something.
@@ -330,6 +312,7 @@ function OpenQuestions({ threadId, running }: { threadId: string; running: boole
                     threadId={threadId}
                     messageId={block.messageId}
                     fence={block.index}
+                    place={block.place}
                     actions={actions}
                     origin={block.origin}
                   />

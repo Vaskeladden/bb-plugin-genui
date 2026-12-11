@@ -29,6 +29,7 @@ export function SlotFence({ code, language, status, index, message, Original }: 
         threadId={message.threadId}
         messageId={message.id}
         fence={index}
+        rendered
         actions={actions}
       />
     </div>

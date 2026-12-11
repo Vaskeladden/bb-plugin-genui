@@ -34,6 +34,11 @@ export interface BallotText {
   readonly send: string;
   readonly sent: string;
   readonly recommended: string;
+  /**
+   * The last line of a block's answers in a Send, before which block they
+   * answer (core/ballot.ts `ballotMessage`): «<answerTo> <message>#<block>».
+   */
+  readonly answerTo: string;
   /** The pill beside the agent's pick. */
   readonly recommendedPill: string;
   readonly other: string;
@@ -79,6 +84,7 @@ export const BALLOT_TEXT: Record<Lang, BallotText> = {
     send: "Send",
     sent: "Sent",
     recommended: "recommended",
+    answerTo: "Answer to form",
     recommendedPill: "Recommended",
     other: "Other",
     otherPlaceholder: "Write your answer, or ask about it",
@@ -141,6 +147,7 @@ export const BALLOT_TEXT: Record<Lang, BallotText> = {
     send: "Send",
     sent: "Sendt",
     recommended: "anbefalt",
+    answerTo: "Svar på skjema",
     recommendedPill: "Anbefalt",
     other: "Annet",
     otherPlaceholder: "Skriv svaret ditt, eller spør om noe",

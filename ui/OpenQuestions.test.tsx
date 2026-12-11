@@ -130,8 +130,13 @@ afterEach(() => {
 describe("questionBlocks", () => {
   it("keeps the blocks that ask, with the index BB gives them among the reply's ui blocks", () => {
     expect(questionBlocks("m1", `Results first.\n\n${REPORT}\n\nThen:\n\n${ASK}`)).toEqual([
-      { messageId: "m1", index: 1, code: 'Card("Caching", [Button("Use in memory"), Button("Use Redis")])' },
+      { messageId: "m1", index: 1, place: 1, code: 'Card("Caching", [Button("Use in memory"), Button("Use Redis")])' },
     ]);
+  });
+
+  it("keys a block after a quoted ```ui by BB's renderer index, as the reply does, and names it by its findFences place", () => {
+    const text = `> \`\`\`ui\n> Text("quoted")\n> \`\`\`\n\n${ASK}`;
+    expect(questionBlocks("m1", text)).toEqual([{ messageId: "m1", index: 1, place: 0, code: 'Card("Caching", [Button("Use in memory"), Button("Use Redis")])' }]);
   });
 
   it("finds nothing in prose, in other code, or in a block that does not compile", () => {
@@ -257,13 +262,14 @@ describe("OpenQuestionsBanner", () => {
     expect(banner()?.querySelector("button")?.getAttribute("aria-expanded")).toBe("false");
   });
 
+  // A row id without BB's `|item:` tail is named whole, so it matches no message's item id.
   it("sends a pick only with the box's Send", async () => {
     await show("twice");
     const buttons = [...container.querySelectorAll<HTMLButtonElement>('[data-genui-renderer="composer"] button')];
     await act(async () => buttons.find((button) => optionLabel(button) === "Large")?.click());
     expect(sdk.threads.send).not.toHaveBeenCalled();
     await act(async () => container.querySelector<HTMLButtonElement>("[data-genui-send] button")?.click());
-    expect(sdk.threads.send).toHaveBeenCalledWith(expect.objectContaining({ threadId: "twice", input: [expect.objectContaining({ type: "text", text: "Cache size: Large" })] }));
+    expect(sdk.threads.send).toHaveBeenCalledWith(expect.objectContaining({ threadId: "twice", input: [expect.objectContaining({ type: "text", text: "Cache size: Large\nAnswer to form twice:assistant:2#1" })] }));
   });
 
   it("shows a plan's steps ticked, with no Go of its own", async () => {

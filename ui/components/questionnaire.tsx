@@ -203,9 +203,11 @@ export function ChoiceList({
 
 /** What a set of blocks would send now. */
 function messageOf(blocks: readonly BallotBlock[]): string {
-  const origin = blocks.find((block) => block.origin !== null)?.origin;
-  const message = ballotMessage(blocks.flatMap((block) => block.ballot.lines));
-  return origin == null ? message : `${origin}\n${message}`;
+  const origin = blocks.find((block) => block.origin !== null)?.origin ?? null;
+  return ballotMessage(
+    blocks.map(({ ballot, source, words }) => ({ lines: ballot.lines, source, words })),
+    origin,
+  );
 }
 
 /**

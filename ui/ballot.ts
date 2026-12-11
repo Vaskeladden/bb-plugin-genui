@@ -139,6 +139,8 @@ export function useBlockState(block: string): { changed: Readonly<Record<string,
 export interface BallotBlock {
   readonly block: string;
   readonly fence: number;
+  /** Which block its answers answer, as the Send names it (core/ballot.ts `ballotSource`). */
+  readonly source: string;
   readonly ballot: Ballot;
   readonly words: BallotText;
   /** Still being written. */
