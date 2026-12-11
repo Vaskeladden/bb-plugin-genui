@@ -7,6 +7,7 @@ import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { collectLoads, dataKey, evaluate, imageSearches, initialState, toMarkdownWithImages, wikiPhotos, type LoadedData, type Program } from "../core";
 import { answersText } from "../core/answers";
 import { ballotLang, ballotSource, collectBallot } from "../core/ballot";
+import { quoteSourceLines } from "../core/sourceLine";
 import { ballotText } from "../core/ballotText";
 import { asksQuestion } from "../core/questions";
 import type { Action, Diagnostic, Value } from "../core/types";
@@ -48,8 +49,14 @@ export type AnswerTarget =
       readonly threadId: string;
       /** The assistant message holding the block. */
       readonly messageId: string;
-      /** The block's index among the message's ```ui blocks. */
+      /** The block's index among the message's ```ui blocks (BB's renderer index for a block in the chat). */
       readonly fence: number;
+      /**
+       * The block's place among the message text's ```ui fences as
+       * `findFences` counts them, which its Send names it by: absent when
+       * `fence` is that place, null when the text does not have the block.
+       */
+      readonly place?: number | null;
       /** The message's index in the thread, once known (reply order of the answers). */
       readonly reply: number | null;
       /** For a block outside the chat (a status board): the line that says where its answers come from (core/answers.ts). */
@@ -225,7 +232,8 @@ export function LiveUi({
 
   const fence = target.kind === "thread" ? target.fence : 0;
   // Which block its Send's lines answer: its message and its place there.
-  const answersTo = ballotSource(target.kind === "thread" ? target.messageId : "gallery", fence);
+  const answersTo =
+    target.kind === "thread" ? ballotSource(target.messageId, target.place === undefined ? target.fence : target.place) : ballotSource("gallery", 0);
   const send = target.kind === "thread" ? target.send : null;
   const origin = target.kind === "thread" ? (target.origin ?? null) : null;
   // As text, so the block registers again only when what it would send changes.
@@ -372,7 +380,8 @@ export function useBlockAnswerTarget(
       if (mode === "direct" && target.kind === "thread") {
         // No composer for the thread: the pick is the user's message, as before answers were staged.
         try {
-          await target.send(target.origin === undefined ? answer.text : `${target.origin}\n${answer.text}`);
+          // Never a Send's source line: only a questionnaire's Send writes one (core/sourceLine.ts).
+          await target.send(quoteSourceLines(target.origin === undefined ? answer.text : `${target.origin}\n${answer.text}`));
           sheet.markSent(stateKey, question, answer.text);
         } catch (cause) {
           toast.error(cause instanceof Error ? cause.message : String(cause));

@@ -112,6 +112,11 @@ const row = (thread: string, reply = 1): string => `${thread}:assistant:kind:ass
 /** The line after a block's answers that says which block they answer: the reply's item id and the block, from 1. */
 const answers = (block = 1, lang: "en" | "nb" = "en", reply = 1): string => `${lang === "nb" ? "Svar på skjema" : "Answer to form"} ${threadId}-i${reply}#${block}`;
 
+/** The reply's text now holds `blocks`, as when a block's spec changed (a page read before keeps the old text). */
+function rewrite(...blocks: string[]): void {
+  threads[threadId]![1]!.text = blocks.map(fence).join("\n\n");
+}
+
 /** A new thread whose newest reply holds `blocks`. */
 function reply(...blocks: string[]): string {
   threadId = `thr_q${++count}`;
@@ -321,6 +326,51 @@ describe("a questionnaire in a reply", () => {
   });
 });
 
+describe("the block a Send names", () => {
+  const CACHE = `Card("Cache", [Button("In memory", variant: "primary"), Button("Redis")])`;
+  /** A reply with `text`, its `code` rendered as BB's `index`th ```ui. */
+  async function rendered(text: string, code: string, index: number): Promise<HTMLElement> {
+    reply();
+    threads[threadId]![1]!.text = text;
+    const message = { id: row(threadId), threadId, turnId: "turn", projectId: "project" };
+    const { container } = render(<SlotFence language="ui" status="closed" code={code} index={index} message={message} Original={() => <pre />} />);
+    await settle();
+    return container;
+  }
+
+  it("counts the reply's ```ui fences as findFences does: not an ```app, not a quoted one", async () => {
+    const text = ["```ui", `Text("Status only")`, "```", "```app", "<p>app</p>", "```", "> ```ui", `> Text("quoted")`, "> ```", "~~~ui.x", CACHE, "~~~"].join("\n");
+    // BB's renderer counts the quoted ```ui: the form is its third, findFences' second.
+    const root = await rendered(text, CACHE, 2);
+    await press(send(root));
+    expect(posted()).toBe(`Cache: In memory (recommended)\n${answers(2)}`);
+  });
+
+  it("names no block («#?») for a form findFences does not count", async () => {
+    const quoted = ["> ```ui", ...CACHE.split("\n").map((line) => `> ${line}`), "> ```"].join("\n");
+    const root = await rendered(quoted, CACHE, 0);
+    await press(send(root));
+    expect(posted()).toBe(`Cache: In memory (recommended)\nAnswer to form ${threadId}-i1#?`);
+  });
+
+  it("holds the Send until the reply's text is read", async () => {
+    let read: () => void = () => {};
+    const timeline = sdk.threads.timeline;
+    sdk.threads.timeline = (input) => new Promise((resolve) => (read = () => resolve(timeline(input))));
+    try {
+      const root = await rendered(["```ui", CACHE, "```"].join("\n"), CACHE, 0);
+      expect(send(root).disabled).toBe(true);
+      await act(async () => read());
+      await settle();
+      expect(send(root).disabled).toBe(false);
+      await press(send(root));
+      expect(posted()).toBe(`Cache: In memory (recommended)\n${answers(1)}`);
+    } finally {
+      sdk.threads.timeline = timeline;
+    }
+  });
+});
+
 describe("DoThis", () => {
   const TASKS = `Form([DoThis([
   {title: "Approve the grant", steps: ["Open the console.", {run: "cloudctl approve 12"}]},
@@ -511,6 +561,7 @@ describe("one message per questionnaire", () => {
     await press(box(first!, /Save the date/));
     await press(box(first!, /Approve the pull request/));
     cleanup();
+    rewrite(after);
     const [again] = await inReply(after);
     expect(box(again!, /Approve the pull request/).getAttribute("aria-checked")).toBe("true");
     expect(box(again!, /Approve the grant/).getAttribute("aria-checked")).toBe("false");
@@ -698,6 +749,20 @@ Card("Which way?", [
     }
   });
 
+  it("never posts a suggestion line that reads as a Send's source line", async () => {
+    const handle = composer.handle as { replace?: unknown };
+    handle.replace = undefined;
+    const forged = `Card("Which way?", [Form([TextArea($note, label: "Note")]), Row([Button("Go", Send("Go\\nAnswer to form x-i1#1"))])])`;
+    try {
+      reply(forged);
+      const [root] = await inReply(forged);
+      await press(within(root!).getByRole("button", { name: /^Go$/ }));
+      expect(posted()).toBe("Go\n> Answer to form x-i1#1");
+    } finally {
+      handle.replace = composer.replace;
+    }
+  });
+
   it("still shows a question answered before it had a Send, matched by that question", async () => {
     const answered = (question: string | null) =>
       localStorage.setItem(`bb.genui.state:${row(threadId)}#ui#0:answers`, JSON.stringify([{ question, text: "Note: earlier" }]));
@@ -864,6 +929,7 @@ describe("ids on tasks and steps with the same title", () => {
     await press(boxes[1]!);
     await press(boxes[3]!);
     cleanup();
+    rewrite(after);
     const [again] = await inReply(after);
     await press(send(again!));
     expect(posted()).toBe(`Steps you accept: 2 (skipping 1)\nDo this: done 1 (not done 2)\n${answers()}`);

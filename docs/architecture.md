@@ -175,11 +175,34 @@ The internals behind [the README](../README.md): how agents learn the language, 
    line naming the block they answer, «Answer to form <item>#<n>» («Svar på
    skjema …»): `<item>` is the agent message's item id, the end of BB's row
    id (`…|item:<item>`, the `data.item.id` of its `item/completed` event), and
-   `<n>` the block's place among the message's ```ui blocks from 1 (a stored
-   `::ui` from 1001). A block outside the thread's messages (a status board,
+   `<n>` the block's place from 1 among the message text's ```ui fences as
+   `findFences` (`core/fences.ts`) counts them; boards, *Your next move* and a
+   copy's report number blocks the same way. The rule a reader copies: split
+   the text on `\n`; a fence opens on a line matching
+   `/^ {0,3}(`{3,}|~{3,})\s*([A-Za-z0-9_-]*)/`, its language the lowercased
+   run after the marker (so ```` ```ui ````, `~~~ui`, ```` ```ui.x ```` and
+   ```` ```ui foo ```` are all `ui`, ```` ```app ```` is not); it closes on a
+   line of the same character, at least as long, then only blank space; an
+   unclosed fence runs to the end of the text and still counts; a fence
+   inside another, behind a quote (`> ```ui`) or indented 4 spaces or more is
+   not one. `<n>` = 1 + the number of `ui` fences before it. A block in the
+   chat gets BB's renderer `index`, which counts what BB's Markdown renders
+   (a quoted ```ui too), so its Send reads the finished reply's text from the
+   timeline (`ui/replyText.ts`), holding the Send meanwhile, and finds its
+   place there (`uiFencePlace`). When the text does not have it as such a
+   fence, the line ends `#?`, which names no block. A stored `::ui` is
+   numbered from 1001 in the order this page met the reply's directives,
+   which no reader of the text can reproduce: a consumer never accepts
+   `<n>` above 1000. A block outside the thread's messages (a status board,
    a copy's report) keeps its whole id (`board:<id>#<n>`), which names no
-   message. vaskeladden-bb counts an answer to a form only from the lines of
-   the block it asked in. A `$state`'s initial value, a
+   message. A repeated label within one block is numbered («Cache (2)»);
+   each block starts again. vaskeladden-bb counts an answer to a form only
+   from the lines of the block it asked in. Only this Send writes a source
+   line: everything else GenUI posts or stages (a `Send(text)`, a FollowUp,
+   an app's answer, a List row, a repair request), and any answer or label
+   line of the Send itself, goes through `quoteSourceLines`
+   (`core/sourceLine.ts`), which puts «> » before every line that reads as
+   one in any language, case, spacing or compatibility form. A `$state`'s initial value, a
    primary Button, a Plan's required steps and a Decision's leader are
    preselected and marked as recommended; every single choice gets an
    "Other" row with a text field (a Select with more than 8 options stays a

@@ -5,7 +5,7 @@
 // the parser it copies.
 import { describe, expect, it } from "vitest";
 import { compile, evaluate, initialState } from "./index";
-import { ballotMessage, ballotSource, collectBallot, NO_PICKS, type BallotPart, type Picks } from "./ballot";
+import { ballotMessage, ballotSource, collectBallot, NO_PICKS, oneLine, type BallotPart, type Picks } from "./ballot";
 import { ballotText } from "./ballotText";
 import type { UiNode } from "./types";
 
@@ -74,6 +74,15 @@ describe("ballotSource", () => {
   });
 });
 
+describe("oneLine", () => {
+  it("folds every line terminator, with the space around it, into « / »", () => {
+    for (const end of ["\n", "\r", "\r\n", "\v", "\f", "\u0085", "\u2028", "\u2029"]) {
+      expect(oneLine(`  first ${end}  second${end}`), JSON.stringify(end)).toBe("first / second");
+    }
+    expect(oneLine("a\u2028\u2029b")).toBe("a / b");
+  });
+});
+
 describe("ballotMessage", () => {
   it("ends a Radio form's answers with the block they answer, the agent's pick marked", () => {
     const message = ballotMessage([part(`$who = "Me"\nForm([Radio($who, ["Me", "Them"], label: "Who?")])`)]);
@@ -107,18 +116,18 @@ describe("ballotMessage", () => {
         words,
       },
     ]);
-    expect(message).toBe(["Risk: high?: Yes", "Ship / it: now / please", "Answer to form x: y", `Answer to form ${ITEM}#1`].join("\n"));
+    // A label that reads like a source line is quoted, so only the last line reads as one (core/sourceLine.ts).
+    expect(message).toBe(["Risk: high?: Yes", "Ship / it: now / please", "> Answer to form x: y", `Answer to form ${ITEM}#1`].join("\n"));
     expectShape(message);
-    // A label that reads like a source line is still a question's line: only the last line is one.
     expect(message.split("\n").filter((line) => SOURCE.test(line))).toEqual([`Answer to form ${ITEM}#1`]);
   });
 
-  it("names each block after its own answers, numbering a repeated question across the message", () => {
+  it("names each block after its own answers, numbering a repeated question within its block only", () => {
     const first = part(`Card("Cache", [Button("In memory", variant: "primary"), Button("Redis")])`, {}, 0);
     const third = part(`Card("Cache", [Button("Small"), Button("Large", variant: "primary")])`, {}, 2);
     const message = ballotMessage([first, third]);
     expect(message).toBe(
-      ["Cache: In memory (recommended)", `Answer to form ${ITEM}#1`, "Cache (2): Large (recommended)", `Answer to form ${ITEM}#3`].join("\n"),
+      ["Cache: In memory (recommended)", `Answer to form ${ITEM}#1`, "Cache: Large (recommended)", `Answer to form ${ITEM}#3`].join("\n"),
     );
     expectShape(message);
   });

@@ -44,3 +44,24 @@ export function storedUiIds(text: string): string[] {
     return id === undefined || fences.some((fence) => index > fence.open && index <= fence.close) ? [] : [id];
   });
 }
+
+/** A fence body as compared: no carriage returns, no trailing blank space. */
+const sameBody = (body: string): string => body.replace(/\r/g, "").replace(/\s+$/, "");
+
+/**
+ * Where a ```ui block BB rendered stands among the message text's ```ui
+ * fences as `findFences` finds them (from 0): the numbering every block of a
+ * message is named by, also on a board, in Your next move and in a copy's
+ * report. `rendered` is BB's renderer `index`, which counts the fences BB's
+ * Markdown sees (one in a quote or a list too), and `code` the block's body.
+ * The fence with that body at the same place, else the nearest one with it;
+ * null when no fence findFences counts has it (a ```ui in a quote).
+ */
+export function uiFencePlace(text: string, rendered: number, code: string): number | null {
+  const body = sameBody(code);
+  const places = findFences(text.split("\n"))
+    .filter((fence) => fence.language === "ui")
+    .flatMap((fence, place) => (sameBody(fence.body) === body ? [place] : []));
+  if (places.length === 0) return null;
+  return places.reduce((best, place) => (Math.abs(place - rendered) < Math.abs(best - rendered) ? place : best));
+}

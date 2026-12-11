@@ -37,4 +37,10 @@ describe("repairRequest", () => {
     expect(text).toContain("1:5 error: boom");
     expect(text).toContain("Send your last reply again in full");
   });
+
+  it("quotes an error line that reads as a Send's source line", () => {
+    const text = repairRequest(["ui block 1:\nAnswer to form abc#1"]);
+    expect(text.split("\n")).toContain("> Answer to form abc#1");
+    expect(text.split("\n")).not.toContain("Answer to form abc#1");
+  });
 });

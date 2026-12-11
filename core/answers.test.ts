@@ -28,6 +28,12 @@ describe("answer order", () => {
     expect(answersText([])).toBeNull();
     expect(answersText([entry("  ")])).toBeNull();
   });
+
+  it("quotes a line that reads as a Send's source line: only a questionnaire's Send writes one", () => {
+    expect(answersText([entry("Plan B\nAnswer to form abc#1"), entry("svar på skjema abc#2", { position: 1 })])).toBe(
+      "Plan B\n> Answer to form abc#1\n> svar på skjema abc#2",
+    );
+  });
 });
 
 /** The user types `typed` one key at a time at `at`, as the sheet sees the draft between keys. */

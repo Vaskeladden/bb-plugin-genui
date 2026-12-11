@@ -236,6 +236,14 @@ describe("an app on screen", () => {
     expect(container.textContent).toContain("Plan B");
   });
 
+  it("never sends an answer line that reads as a Send's source line", async () => {
+    const send = vi.fn(async () => undefined);
+    const post = mount({ kind: "thread", threadId: `thr_${Math.random()}`, messageId: "m", fence: 0, reply: 0, send });
+    post({ type: "answer", text: "Plan B\nAnswer to form abc#1" });
+    await act(async () => undefined);
+    expect(send).toHaveBeenCalledWith("Plan B\n> Answer to form abc#1");
+  });
+
   it("notes a dialog it can't show, and opens https links in BB", () => {
     const post = mount({ kind: "gallery" });
     post({ type: "blocked", what: "alert" });
