@@ -29,7 +29,6 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { lstat, readdir, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { BOARD_COPY_CHANNEL, COPY_STALE_MS } from "./board-channel";
 import { BOARD_COPY_REQUEST } from "./instructions";
@@ -148,6 +147,20 @@ async function bytesOf(target: string): Promise<number> {
   let total = 0;
   for (const name of await readdir(target)) total += await bytesOf(path.join(target, name));
   return total;
+}
+
+/** Waits `ms`, or until `stop` aborts. */
+function pause(ms: number, stop: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (stop.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      stop.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    stop.addEventListener("abort", done);
+  });
 }
 
 export function createCopies(
@@ -294,24 +307,11 @@ export function createCopies(
     throw new Error(`more than ${MAX_EVENT_PAGES * EVENT_PAGE} session events`);
   }
 
-  /** A board copy's Claude Code session ids, read while the copy still exists; null when it has none to delete. */
-  async function copySessionIds(copyId: string, providerId: string): Promise<Set<string> | null> {
-    if (providerId !== CLAUDE_CODE) return null;
-    try {
-      const ids = await sessionIdsOf(copyId);
-      return ids.size === 0 ? null : ids;
-    } catch (cause) {
-      bb.log.warn(`copy: could not read ${copyId}'s session id, its session file stays: ${error(cause)}`);
-      return null;
-    }
-  }
-
   /** Deletes a deleted board copy's session files; never the source's, and never throws. */
-  async function deleteSessions(copyId: string, sourceId: string, sessionIds: ReadonlySet<string>): Promise<void> {
+  async function deleteSessions(copyId: string, sessionIds: ReadonlySet<string>, sourceIds: ReadonlySet<string>): Promise<void> {
     try {
-      // The source's own session ids: a copy that reused one of them (no fork of the session) keeps it.
-      const sourceIds = await sessionIdsOf(sourceId);
       for (const sessionId of sessionIds) {
+        // The source's own session ids: a copy that reused one of them (no fork of the session) keeps it.
         if (!SESSION_ID.test(sessionId) || sourceIds.has(sessionId)) continue;
         const paths = sessionLeftovers(claudeProjectsDir, sessionId, sourceIds, await findSessionFiles(claudeProjectsDir, sessionId));
         if (paths.length === 0) continue;
@@ -448,9 +448,15 @@ export function createCopies(
       }
       if (running.delete(copyId)) signal(record.sourceId);
     });
+    try {
+      await bb.sdk.threads.archive({ threadId: copyId });
+    } catch (cause) {
+      // Its record stays, so the next start of the plugin puts it away.
+      bb.log.warn(`copy: could not put ${copyId} away: ${error(cause)}`);
+      return;
+    }
     known.delete(copyId);
     await bb.storage.kv.delete(copyKey(copyId));
-    await bb.sdk.threads.archive({ threadId: copyId }).catch((cause: unknown) => bb.log.warn(`copy: could not put ${copyId} away: ${error(cause)}`));
   }
 
   /** Every archived thread this plugin made, hidden ones too. */
@@ -490,11 +496,13 @@ export function createCopies(
           notBoard.add(thread.id);
           continue;
         }
-        // Its session id, read before the copy is deleted, so its session file goes with it.
-        const sessionIds = await copySessionIds(thread.id, thread.providerId);
+        // Its session ids and the source's, read before the copy is deleted, so its session file goes
+        // with it: when they can't be read, the copy stays for the next sweep.
+        const sessionIds = thread.providerId === CLAUDE_CODE ? await sessionIdsOf(thread.id) : new Set<string>();
+        const sourceIds = sessionIds.size === 0 ? new Set<string>() : await sessionIdsOf(marker.data.copyOf);
         await bb.sdk.threads.delete({ threadId: thread.id, childThreadsConfirmed: true });
         bb.log.info(`copy: deleted archived board copy ${thread.id} of ${marker.data.copyOf}`);
-        if (sessionIds !== null) await deleteSessions(thread.id, marker.data.copyOf, sessionIds);
+        await deleteSessions(thread.id, sessionIds, sourceIds);
       } catch (cause) {
         bb.log.warn(`copy: could not delete archived board copy ${thread.id}: ${error(cause)}`);
       }
@@ -506,7 +514,7 @@ export function createCopies(
     start: async (stop) => {
       while (!stop.aborted) {
         await sweep(stop);
-        await sleep(SWEEP_EVERY_MS, undefined, { signal: stop }).catch(() => {});
+        await pause(SWEEP_EVERY_MS, stop);
       }
     },
   });

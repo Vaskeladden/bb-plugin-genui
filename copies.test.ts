@@ -116,6 +116,21 @@ describe("a board copy's Claude session", () => {
     expect(existsSync(sessionFile(COPY_SID))).toBe(true);
   });
 
+  it("keeps the record of a copy that could not be archived, so it is put away later", async () => {
+    const { host, copies, logs, idle } = await start();
+    host.harness.sdk.stub("threads.archive", async () => {
+      throw new Error("HTTP 500");
+    });
+    await copies.run("thr_source", "update", "board");
+    await idle("thr_copy01");
+    expect(logs).toContain("warn: copy: could not put thr_copy01 away: HTTP 500");
+    expect(await host.bb.storage.kv.list("copy:")).toEqual(["copy:thr_copy01"]);
+
+    host.harness.sdk.stub("threads.archive", async () => ({ ok: true }));
+    await idle("thr_copy01");
+    expect(await host.bb.storage.kv.list("copy:")).toEqual([]);
+  });
+
   it("is deleted with the copy, and the bytes freed are logged", async () => {
     const { copies, logs, endAndSweep } = await start();
     await copies.run("thr_source", "update", "board");
@@ -155,9 +170,10 @@ describe("a board copy's Claude session", () => {
   });
 
   it("stays when the source's events can't all be read, so its own session is never taken for the copy's", async () => {
-    const { copies, endAndSweep } = await start({ copySids: [SOURCE_SID], sourceTurns: 250, pageFails: true });
+    const { host, copies, endAndSweep } = await start({ copySids: [SOURCE_SID], sourceTurns: 250, pageFails: true });
     await copies.run("thr_source", "update", "board");
     await endAndSweep();
+    expect(host.harness.sdk.callsTo("threads.delete")).toEqual([]);
     expect(existsSync(sessionFile(SOURCE_SID))).toBe(true);
     expect(existsSync(sessionFile(COPY_SID))).toBe(true);
   });
@@ -187,7 +203,7 @@ describe("the sweep of archived board copies", () => {
 
   /** bb with `threads` archived and their plugin metadata by thread id; a deleted thread leaves the list. */
   function bbWith(threads: { id: string; archivedAt: number; originPluginId?: string }[], metadata: Record<string, Record<string, string>>) {
-    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     vi.setSystemTime(NOW);
     const host = createFakePluginHost({ pluginId: "genui" });
     const logs: string[] = [];
@@ -241,7 +257,7 @@ describe("the sweep of archived board copies", () => {
     expect(deleted).toHaveLength(450);
   });
 
-  it("logs a delete that fails, goes on with the others, and tries it again at the next sweep", async () => {
+  it("logs a delete that fails, goes on with the others, and tries it again an hour later", async () => {
     const { host, logs, deleted, failing } = bbWith(
       [
         { id: "thr_stuck", archivedAt: old },
@@ -250,12 +266,17 @@ describe("the sweep of archived board copies", () => {
       { thr_stuck: marker("board"), thr_oldboard: marker("board") },
     );
     failing.add("thr_stuck");
-    await sweepOnce(host);
+    const { controller, done } = host.harness.runService(SWEEP_SERVICE);
+    await vi.advanceTimersByTimeAsync(0);
     expect(deleted).toEqual(["thr_oldboard"]);
     expect(logs).toContain("warn: copy: could not delete archived board copy thr_stuck: HTTP 500");
 
     failing.clear();
-    await sweepOnce(host);
+    await vi.advanceTimersByTimeAsync(SWEEP_EVERY_MS - 1);
+    expect(deleted).toEqual(["thr_oldboard"]);
+    await vi.advanceTimersByTimeAsync(1);
     expect(deleted).toEqual(["thr_oldboard", "thr_stuck"]);
+    controller.abort();
+    await done;
   });
 });
