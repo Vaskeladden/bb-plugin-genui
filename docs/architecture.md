@@ -189,11 +189,13 @@ The internals behind [the README](../README.md): how agents learn the language, 
    chat gets BB's renderer `index`, which counts what BB's Markdown renders
    (a ```ui in a quote or a list item too), so its Send reads the finished
    reply's text from the timeline (`ui/replyText.ts`, given up after
-   `READ_TIMEOUT_MS` per read; after three failed reads the Send says a part
-   is missing), holding the Send meanwhile, and finds its place there
-   (`uiFencePlace`): `renderedUiFences` lists the blocks BB renders, with
-   each line's container markers and the opening fence's indent taken off as
-   BB does, and the block at the renderer index (else the nearest with the
+   `READ_TIMEOUT_MS` per read; after three failed reads the Send goes ahead
+   and names the block `#?`), holding the Send meanwhile, and finds its place there
+   (`uiFencePlace`): `renderedUiFences` lists the blocks BB renders (a
+   fence after quote or list markers, or indented at most 3 spaces past its
+   list item's content indent; an indented example is none), with each
+   line's container markers and the opening fence's indent taken off as BB
+   does, and the block at the renderer index (else the nearest with the
    same code) gives its `findFences` place. A block `findFences` does not
    count takes no number: its line ends `#?`, which names no block. A block's
    state and Your next move's key use BB's renderer index in the chat and in
@@ -209,8 +211,10 @@ The internals behind [the README](../README.md): how agents learn the language, 
    line: everything else GenUI posts or stages (a `Send(text)`, a FollowUp,
    an app's answer, a List row, a repair request), and any answer or label
    line of the Send itself, goes through `quoteSourceLines`
-   (`core/sourceLine.ts`), which puts «> » before every line that reads as
-   one in any language, case, spacing or compatibility form. A `$state`'s initial value, a
+   (`core/sourceLine.ts`), which puts «> » before every line that could pass
+   as one in any language, case, spacing or compatibility form: the opening
+   words and at most one token without blank space after them. A line with
+   more («Svar på skjema sendes dobbelt (S12): ship») is left as it is. A `$state`'s initial value, a
    primary Button, a Plan's required steps and a Decision's leader are
    preselected and marked as recommended; every single choice gets an
    "Other" row with a text field (a Select with more than 8 options stays a

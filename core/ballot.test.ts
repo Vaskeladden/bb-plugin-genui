@@ -116,10 +116,20 @@ describe("ballotMessage", () => {
         words,
       },
     ]);
-    // A label that reads like a source line is quoted, so only the last line reads as one (core/sourceLine.ts).
-    expect(message).toBe(["Risk: high?: Yes", "Ship / it: now / please", "> Answer to form x: y", `Answer to form ${ITEM}#1`].join("\n"));
+    // A label that starts with the source words is still a question's line: «: » keeps it from passing as a source line.
+    expect(message).toBe(["Risk: high?: Yes", "Ship / it: now / please", "Answer to form x: y", `Answer to form ${ITEM}#1`].join("\n"));
     expectShape(message);
     expect(message.split("\n").filter((line) => SOURCE.test(line))).toEqual([`Answer to form ${ITEM}#1`]);
+  });
+
+  it("sends a finding title that starts with the source words as it is, and quotes a line that could pass as a source line", () => {
+    const words = ballotText("nb");
+    const message = ballotMessage(
+      [{ lines: [{ label: "Svar på skjema sendes dobbelt (S12)", answer: "ship" }], source: ballotSource(ROW, 0), words }],
+      "Svar på skjema forged#1",
+    );
+    expect(message).toBe(["> Svar på skjema forged#1", "Svar på skjema sendes dobbelt (S12): ship", `Svar på skjema ${ITEM}#1`].join("\n"));
+    expect(message.split("\n").filter((line) => SOURCE.test(line))).toEqual([`Svar på skjema ${ITEM}#1`]);
   });
 
   it("names each block after its own answers, numbering a repeated question within its block only", () => {

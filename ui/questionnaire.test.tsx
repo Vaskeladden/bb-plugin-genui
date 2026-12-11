@@ -365,7 +365,7 @@ describe("the block a Send names", () => {
     expect(posted()).toBe(`Cache: In memory (recommended)\n${answers(1)}`);
   });
 
-  it("says a part is missing when the reply's text never comes, instead of holding the Send for good", async () => {
+  it("sends with «#?» when the reply's text never comes, instead of holding the Send for good", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const timeline = sdk.threads.timeline;
     sdk.threads.timeline = () => new Promise(() => {});
@@ -378,8 +378,10 @@ describe("the block a Send names", () => {
         });
         await settle();
       }
-      expect(send(root).disabled).toBe(true);
-      expect(root.textContent).toContain("A part of this reply could not be loaded");
+      expect(root.textContent).not.toContain("A part of this reply could not be loaded");
+      expect(send(root).disabled).toBe(false);
+      await press(send(root));
+      expect(posted()).toBe(`Cache: In memory (recommended)\nAnswer to form ${threadId}-i1#?`);
     } finally {
       sdk.threads.timeline = timeline;
     }

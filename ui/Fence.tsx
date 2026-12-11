@@ -144,15 +144,17 @@ function useAnswerTarget(
  * A rendered asking block's place among its reply's ```ui fences as
  * `findFences` counts them, read from the finished reply's text: undefined
  * when not needed (`fence` is that place) or not read yet, null when the
- * reply or the block is not found there. While the text is on its way the
- * reply's Send waits, as for a stored `::ui` (ui/ballot.ts `holdGroup`).
+ * reply or the block is not found there, or the read gave up. While the
+ * text is on its way the reply's Send waits (ui/ballot.ts `holdGroup`); once
+ * the read gives up the Send goes ahead and names the block `#?`, and a later
+ * read that comes through names it after all.
  */
 function useFencePlace(threadId: string, messageId: string, fence: number, code: string, wanted: boolean): number | null | undefined {
   const reply = useReplyText(threadId, messageId, wanted, code);
-  const waiting = reply.status === "reading" || reply.status === "failing";
-  const failing = reply.status === "failing";
-  useLayoutEffect(() => (waiting ? holdGroup(`${threadId}\n${messageId}`, failing) : undefined), [waiting, failing, threadId, messageId]);
+  const waiting = reply.status === "reading";
+  useLayoutEffect(() => (waiting ? holdGroup(`${threadId}\n${messageId}`, false) : undefined), [waiting, threadId, messageId]);
   return useMemo(() => {
+    if (reply.status === "failing") return null;
     if (reply.status !== "ready") return undefined;
     return reply.text === null ? null : uiFencePlace(reply.text, fence, code);
   }, [reply, fence, code]);

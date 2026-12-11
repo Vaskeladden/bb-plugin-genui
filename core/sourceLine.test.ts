@@ -15,6 +15,11 @@ describe("readsAsSourceLine", () => {
     }
     for (const line of ["Cache: Redis", "My answer to form x", "> Answer to form abc#1", ""]) expect(readsAsSourceLine(line), line).toBe(false);
   });
+
+  it("leaves a line with more after the opening words than one token: a question's answer, not a source line", () => {
+    for (const line of ["Svar på skjema sendes dobbelt (S12): ship", "Answer to form x: y", "Answer to form abc #1"]) expect(readsAsSourceLine(line), line).toBe(false);
+    for (const line of ["Svar på skjema", "Svar på skjema abc#1", "Answer to form\u3000abc#1", "Answer to formabc#1"]) expect(readsAsSourceLine(line), line).toBe(true);
+  });
 });
 
 describe("quoteSourceLines", () => {

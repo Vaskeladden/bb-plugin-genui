@@ -66,4 +66,25 @@ describe("uiFencePlace", () => {
     const text = ["> ```ui", `> Text("open")`, "```ui", FORM, "```"].join("\n");
     expect(uiFencePlace(text, 1, FORM)).toBe(0);
   });
+
+  it("renders no indented example: the real form is #1, the quoted copy takes no number", () => {
+    const example = ["For example:", "", "    ```ui", `    ${FORM}`, "    ```"].join("\n");
+    const afterParagraph = ["Like this:", "    ```ui", `    ${FORM}`, "    ```"].join("\n");
+    const real = ["```ui", FORM, "```"].join("\n");
+    const quoted = ["> ```ui", `> ${FORM}`, "> ```"].join("\n");
+    for (const lead of [example, afterParagraph]) {
+      const text = [lead, "", real, "", quoted].join("\n");
+      // BB renders the real form and the quoted copy: renderer index 0 and 1.
+      expect(uiFencePlace(text, 0, FORM)).toBe(0);
+      expect(uiFencePlace(text, 1, FORM)).toBeNull();
+      expect(renderedIndex(text, 0)).toBe(0);
+    }
+  });
+
+  it("renders a fence in a list item by the item's content indent", () => {
+    const text = ["- First", "", "  ```ui", `  ${FORM}`, "  ```", "", "Back outside:", "", "  ```ui", `  Text("no fence")`, "  ```"].join("\n");
+    // The second one (two spaces, no list) still renders: up to 3 spaces open a fence anywhere.
+    expect(uiFencePlace(text, 0, FORM)).toBe(0);
+    expect(rendersUi(["Text:", "", "     ```ui", `     ${FORM}`, "     ```"].join("\n"), FORM)).toBe(false);
+  });
 });

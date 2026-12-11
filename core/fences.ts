@@ -56,9 +56,10 @@ export interface RenderedUi {
   readonly place: number | null;
 }
 
-/** Blockquote markers, then list markers and indentation, before a fence's opening marker. */
+/** A blockquote marker; a list item's marker with the spaces after it; a fence's opening marker after its indent. */
 const QUOTE = /^[ \t]{0,3}>[ \t]?/;
-const RENDERED_OPEN = /^((?:[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)*[ \t]*)(`{3,}|~{3,})[ \t]*([A-Za-z0-9_-]*)/;
+const LIST_ITEM = /^ *(?:[-*+]|\d{1,9}[.)])(?: +|$)/;
+const RENDERED_OPEN = /^( *)(`{3,}|~{3,})[ \t]*([A-Za-z0-9_-]*)/;
 
 /** `line` without `depth` blockquote markers; null when it has fewer (the quote ended). */
 function unquote(line: string, depth: number): string | null {
@@ -75,7 +76,11 @@ function unquote(line: string, depth: number): string | null {
  * The ```ui blocks BB renders in `text`, as its renderer `index` counts them:
  * also those in a blockquote or a list item, which `findFences` does not
  * count. An approximation of CommonMark's containers, used only to match a
- * rendered block with its `findFences` place (`uiFencePlace`) and back.
+ * rendered block with its `findFences` place (`uiFencePlace`) and back: a
+ * fence opens after quote markers and list markers, or indented by at most 3
+ * spaces past its list item's content indent (past nothing outside a list).
+ * A fence indented further (an indented example after a paragraph, indented
+ * code) is no rendered block.
  */
 export function renderedUiFences(text: string): RenderedUi[] {
   const lines = text.split("\n");
@@ -85,6 +90,9 @@ export function renderedUiFences(text: string): RenderedUi[] {
       .map((fence, place) => [fence.open, place]),
   );
   const found: RenderedUi[] = [];
+  /** The open list item's content indent, within quotes `listDepth` deep; null outside a list. */
+  let item: number | null = null;
+  let listDepth = 0;
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index] ?? "";
     let depth = 0;
@@ -93,9 +101,22 @@ export function renderedUiFences(text: string): RenderedUi[] {
       depth++;
       rest = rest.slice(marker[0].length);
     }
-    const open = RENDERED_OPEN.exec(rest);
+    if (depth !== listDepth) [item, listDepth] = [null, depth];
+    // A blank line leaves a list item open.
+    if (rest.trim() === "") continue;
+    // List markers start an item (or a nested one): its content starts after them.
+    let markers = 0;
+    for (let start = LIST_ITEM.exec(rest.slice(markers)); start !== null; start = LIST_ITEM.exec(rest.slice(markers))) markers += start[0].length;
+    const lead = markers > 0 ? markers : (/^ */.exec(rest)?.[0].length ?? 0);
+    if (markers > 0) item = markers;
+    else if (item !== null && lead < item) item = null;
+    const open = RENDERED_OPEN.exec(rest.slice(markers));
     if (open === null) continue;
-    const indent = open[1]!.length;
+    const own = open[1]!.length;
+    const base = markers > 0 ? markers : (item ?? 0);
+    // Indented past what its container allows: indented code or a paragraph's text, no fence.
+    if (markers === 0 && (lead < base || lead - base > 3)) continue;
+    const indent = markers + own;
     const marker = open[2]!;
     const closing = new RegExp(`^[ \\t]*${marker[0] === "`" ? "`" : "~"}{${marker.length},}\\s*$`);
     const body: string[] = [];
