@@ -87,4 +87,17 @@ describe("uiFencePlace", () => {
     expect(uiFencePlace(text, 0, FORM)).toBe(0);
     expect(rendersUi(["Text:", "", "     ```ui", `     ${FORM}`, "     ```"].join("\n"), FORM)).toBe(false);
   });
+
+  it("never closes a fence on a closing marker indented 4 spaces or more past its container, or after a tab", () => {
+    for (const indent of ["    ", "\t"]) {
+      const text = ["```md", "- An example:", "", `${indent}\`\`\``, `${indent}code`, `${indent}\`\`\``, "```", "", "```ui", FORM, "```"].join("\n");
+      // The ```md block holds the indented example whole; the form after it is findFences' first ```ui.
+      expect(uiFencePlace(text, 0, FORM), JSON.stringify(indent)).toBe(0);
+    }
+    // In a list item, its content indent plus 3 still closes, as in BB's Markdown. findFences allows 3 only, so
+    // its count runs on past the next ```ui: that block gets no number («#?»), which names no block.
+    const item = ["- Ship it?", "", "  ```ui", `  ${FORM}`, "     ```", "", "```ui", `Text("after")`, "```"].join("\n");
+    expect(uiFencePlace(item, 0, FORM)).toBe(0);
+    expect(uiFencePlace(item, 1, `Text("after")`)).toBeNull();
+  });
 });

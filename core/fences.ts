@@ -118,7 +118,8 @@ export function renderedUiFences(text: string): RenderedUi[] {
     if (markers === 0 && (lead < base || lead - base > 3)) continue;
     const indent = markers + own;
     const marker = open[2]!;
-    const closing = new RegExp(`^[ \\t]*${marker[0] === "`" ? "`" : "~"}{${marker.length},}\\s*$`);
+    // Closed by the same character, at least as long, indented at most 3 spaces past its container (as findFences); a tab is no such indent.
+    const closing = new RegExp(`^ {0,${base + 3}}${marker[0] === "`" ? "`" : "~"}{${marker.length},}\\s*$`);
     const body: string[] = [];
     let close = index + 1;
     for (; close < lines.length; close++) {
