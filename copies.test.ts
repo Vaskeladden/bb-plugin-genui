@@ -73,7 +73,7 @@ describe("a board copy's Claude session", () => {
     const logs: string[] = [];
     host.bb.log.info = (message: string) => void logs.push(message);
     host.bb.log.warn = (message: string) => void logs.push(`warn: ${message}`);
-    const copies = createCopies(host.bb, { isPersonThread: () => true, claudeProjectsDir: projects });
+    const copies = createCopies(host.bb, { newestBoard: async () => null, claudeProjectsDir: projects });
     let next = 0;
     host.harness.sdk.stub("threads.fork", async () => ({ id: `thr_copy0${++next}` }));
     host.harness.sdk.stub("threads.delete", async () => {
@@ -209,7 +209,7 @@ describe("the sweep of archived board copies", () => {
     const logs: string[] = [];
     host.bb.log.info = (message: string) => void logs.push(message);
     host.bb.log.warn = (message: string) => void logs.push(`warn: ${message}`);
-    createCopies(host.bb, { isPersonThread: () => true });
+    createCopies(host.bb, { newestBoard: async () => null });
     const rows = threads.map((thread) => makeThreadResponse({ originPluginId: "genui", providerId: "codex", ...thread }));
     const deleted: string[] = [];
     const failing = new Set<string>();
