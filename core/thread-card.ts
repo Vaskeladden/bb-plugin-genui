@@ -4,7 +4,7 @@
 // register `thread-card.v1.get` with `experimental_discoverable: true` and
 // `tags: () => ["thread-card"]`, and invalidate the tag when its data changes.
 // A change to the card's shape is a new version (`thread-card.v2.get`).
-import { defineRpcContract } from "@get-bb/plugin-sdk";
+import type { defineRpcContract as sdkDefineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
 export const THREAD_CARD_METHOD = "thread-card.v1.get";
@@ -40,6 +40,11 @@ export const threadCardSchema = z.object({
 
 export type ThreadCard = z.infer<typeof threadCardSchema>;
 export type ThreadCardLink = z.infer<typeof threadCardLink>;
+
+// The Status board's frontend bundles this file, and a Git install has no
+// devDependencies, so the SDK's root entry is a type-only import here. Its
+// defineRpcContract returns its argument; this is the same function.
+const defineRpcContract = ((contract: unknown) => contract) as typeof sdkDefineRpcContract;
 
 export const threadCardContract = defineRpcContract({
   [THREAD_CARD_METHOD]: {
