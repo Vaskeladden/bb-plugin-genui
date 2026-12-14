@@ -8,9 +8,9 @@
 // archived, so its report can still be read; a board copy is deleted once it has
 // been archived for BOARD_COPY_KEEP_MS (`sweep`). Until then its session file is
 // there for whatever counts token use from it, which deleting at once would lose.
-// Each copy re-reads the whole conversation, so the board is brought up to
-// date only when the user looks at it. After a turn of a thread a person
-// reads, the plugin only notes, from the turn's events (turn-work.ts), whether
+// The first reply of a visible thread starts one board copy. Each copy
+// re-reads the whole conversation, so later copies wait for a look. After
+// each turn the plugin notes, from the turn's events (turn-work.ts), whether
 // the work moved: `boardWork:<thread>` in kv holds the seq of the last turn
 // read and, while the board is out of date, when its newest work was noted. When the
 // user looks at the board (BoardTab: the tab comes on screen, or the window
@@ -67,6 +67,8 @@ const recordSchema = z.object({
   sourceId: z.string().regex(THREAD_ID),
   purpose: z.enum(COPY_PURPOSES),
   at: z.number(),
+  /** Break ties when the fork and a work mark share a millisecond. */
+  seenSeq: z.number().optional(),
   published: z.boolean().default(false),
   /** The board version it last stored: a board version other than that one is not its to overwrite. */
   publishedVersion: z.string().nullable().default(null),
@@ -80,7 +82,7 @@ const boardMarkerSchema = z.object({ copyOf: z.string().regex(THREAD_ID), purpos
 const workSchema = z.object({ checkedSeq: z.number().nullable(), behindAt: z.number().nullable() });
 type BoardWork = z.infer<typeof workSchema>;
 /** Why a copy was started, in its log line. */
-export type CopyReason = "opened-board" | "first-board" | "button";
+export type CopyReason = "opened-board" | "first-board" | "first-reply" | "button";
 /** What a look at the board did. */
 export type LookResult =
   | { status: "started" | "current" | "running" | "not-copied" | "archived" }
@@ -166,9 +168,9 @@ function pause(ms: number, stop: AbortSignal): Promise<void> {
 export function createCopies(
   bb: BbPluginApi,
   {
-    isPersonThread,
+    newestBoard,
     claudeProjectsDir = path.join(homedir(), ".claude", "projects"),
-  }: { isPersonThread: (threadId: string) => boolean; claudeProjectsDir?: string },
+  }: { newestBoard: (threadId: string) => Promise<{ at: number } | null>; claudeProjectsDir?: string },
 ) {
   /** copy id → its record; mirrored in kv so a reload still knows its copies. */
   const known = new Map<string, CopyRecord>();
@@ -236,9 +238,9 @@ export function createCopies(
   /**
    * Notes what the thread's turns since the last look at its events did for its board: work puts the
    * board out of date, a board the agent published itself brings it up to date, an empty turn changes
-   * nothing (turn-work.ts). Never forks a copy: the board is brought up to date when the user looks.
+   * nothing (turn-work.ts). Returns true for new work from a finished turn.
    */
-  function noteTurns(sourceId: string): Promise<void> {
+  function noteTurns(sourceId: string): Promise<boolean> {
     return serial(sourceId, async () => {
       const before = await workOf(sourceId);
       let work: TurnsWork;
@@ -279,6 +281,7 @@ export function createCopies(
       // Noted now, after the turn ended: a copy forked before now may not have seen it.
       const behindAt = work === "work" ? Date.now() : work === "board" ? null : before.behindAt;
       await setWork(sourceId, before, { checkedSeq, behindAt });
+      return work === "work" && checkedSeq !== before.checkedSeq;
     });
   }
 
@@ -332,6 +335,7 @@ export function createCopies(
   async function run(sourceId: string, text: string, purpose: CopyPurpose, reason: CopyReason): Promise<CopyResult> {
     if (!THREAD_ID.test(sourceId)) return { ok: false, message: `not a thread id: ${sourceId}` };
     // What the copy sees: every turn noted before now. Work noted later stays out of date.
+    const seenSeq = purpose === "board" ? (await workOf(sourceId)).checkedSeq : null;
     const at = Date.now();
     let copyId: string;
     try {
@@ -350,7 +354,7 @@ export function createCopies(
       bb.log.warn(`copy: could not fork ${sourceId} for ${purpose}: ${error(cause)}`);
       return { ok: false, message: error(cause) };
     }
-    const record: CopyRecord = { sourceId, purpose, at, published: false, publishedVersion: null };
+    const record: CopyRecord = { sourceId, purpose, at, ...(seenSeq === null ? {} : { seenSeq }), published: false, publishedVersion: null };
     known.set(copyId, record);
     running.set(copyId, record);
     if (purpose === "board") lastBoard.set(sourceId, record.at);
@@ -384,14 +388,29 @@ export function createCopies(
   }
 
   /**
-   * One board copy for the thread, unless one that writes the board already runs or is being forked
-   * for it: the guard is taken before the first await, so looks from several clients fork one copy.
+   * The first idle and the empty tab share the same reservation and persistent
+   * boardStart mark. Recheck under the reservation in case a slower caller
+   * saw the empty board before another copy started and finished.
    */
-  async function startBoard(sourceId: string, reason: CopyReason): Promise<CopyResult | null> {
-    if (boardBusy(sourceId)) return null;
-    starting.add(sourceId);
+  async function startFirstBoard(sourceId: string, request: "idle" | "tab" | "button", clearedAt: number | null = null): Promise<CopyResult | null> {
+    const key = `boardStart:${sourceId}`;
+    const reserved = await serial(sourceId, async () => {
+      if (!canCopy(sourceId) || boardBusy(sourceId)) return false;
+      if (request !== "button" && clearedAt === null && (await bb.storage.kv.get(key)) !== undefined) return false;
+      const newest = await newestBoard(sourceId);
+      if (newest !== null && (clearedAt === null || newest.at >= clearedAt)) return false;
+      if (request === "idle") {
+        const thread = await bb.sdk.threads.get({ threadId: sourceId });
+        if (thread.visibility !== "visible" || thread.archivedAt !== null || thread.status !== "idle" || thread.queuedMessageCount > 0) return false;
+      }
+      starting.add(sourceId);
+      return true;
+    });
+    if (!reserved) return null;
     try {
-      return await run(sourceId, BOARD_COPY_REQUEST, "board", reason);
+      const result = await run(sourceId, BOARD_COPY_REQUEST, "board", request === "idle" ? "first-reply" : "first-board");
+      if (result.ok) await bb.storage.kv.set(key, { at: Date.now() });
+      return result;
     } finally {
       starting.delete(sourceId);
     }
@@ -415,6 +434,7 @@ export function createCopies(
     // clearing by copies that ended: the out-of-date mark, the running copies and the start's guard
     // are read and taken together, so no copy ends or starts between.
     const decided = await serial(sourceId, async (): Promise<LookResult | null> => {
+      if (!canCopy(sourceId)) return { status: "not-copied" };
       const work = await workOf(sourceId);
       if (!explicit && work.behindAt === null) return { status: "current" };
       if (boardBusy(sourceId)) return { status: "running" };
@@ -444,7 +464,9 @@ export function createCopies(
     await serial(record.sourceId, async () => {
       if (record.published || (record.purpose === "board" && NOTHING_CHANGED.test((reply ?? "").trim()))) {
         const before = await workOf(record.sourceId);
-        if (before.behindAt !== null && before.behindAt < record.at) await setWork(record.sourceId, before, { ...before, behindAt: null });
+        if (before.behindAt !== null && (before.behindAt < record.at || (before.behindAt === record.at && before.checkedSeq === record.seenSeq))) {
+          await setWork(record.sourceId, before, { ...before, behindAt: null });
+        }
       }
       if (running.delete(copyId)) signal(record.sourceId);
     });
@@ -556,12 +578,15 @@ export function createCopies(
   }
 
   bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
-    // Queued before any await, so a look right after the turn waits for it. A copy is hidden and
-    // no person thread, so it is never noted.
+    // Queue the note before a look can pass it. Visibility covers child
+    // threads and model continuations without changing their agent sessions.
     const noted =
-      thread.archivedAt !== null || thread.visibility === "hidden" || !isPersonThread(thread.id) || !canCopy(thread.id)
+      thread.archivedAt !== null || thread.visibility !== "visible" || known.has(thread.id) || !canCopy(thread.id)
         ? null
-        : noteTurns(thread.id).catch((cause: unknown) => bb.log.warn(`copy: could not note ${thread.id}'s turn for its board: ${error(cause)}`));
+        : noteTurns(thread.id).catch((cause: unknown) => {
+            bb.log.warn(`copy: could not note ${thread.id}'s turn for its board: ${error(cause)}`);
+            return false;
+          });
     try {
       const record = await recordOf(thread.id);
       if (record !== null) {
@@ -579,7 +604,11 @@ export function createCopies(
         await bb.storage.kv.delete(reportKey(thread.id));
         signal(thread.id);
       }
-      await noted;
+      if ((await noted) && lastAssistantText?.trim() && thread.queuedMessageCount === 0) {
+        // Wait outside serial: restoring a finished copy may need the same queue.
+        await ready;
+        await startFirstBoard(thread.id, "idle");
+      }
     } catch (cause) {
       bb.log.warn(`copy: could not note ${thread.id}'s turn for its board: ${error(cause)}`);
     }
@@ -677,7 +706,7 @@ export function createCopies(
   return {
     run: (sourceId: string, text: string, purpose: CopyPurpose) => run(sourceId, text, purpose, "button"),
     /** A thread's first board, or its new one after a clear: one board copy, unless one already runs (then null). */
-    startFirstBoard: (sourceId: string) => startBoard(sourceId, "first-board"),
+    startFirstBoard,
     look,
     canCopy,
     /** Resolves once the copies, refusals and marks from before the start are read. */

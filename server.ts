@@ -289,9 +289,8 @@ export const rpcContract = defineRpcContract({
       z.object({ status: z.literal("failed"), message: z.string() }),
     ]),
   },
-  // Shown a thread without a board: asks its agent once for one, when the
-  // thread is idle, not archived and has history (a new thread's agent makes
-  // its board in its first turn). `force` (the tab's button) asks again.
+  // The empty tab can start a first board for older threads or after a
+  // clear. The button (force) asks again even after a previous attempt.
   board_start: {
     input: z.object({ threadId: projectThread, force: z.boolean() }),
     output: z.object({ status: z.enum(["asked", "has-board", "already-asked", "busy", "no-history", "archived", "failed"]), message: z.string().optional() }),
@@ -536,7 +535,8 @@ export default async function plugin(bb: BbPluginApi) {
   // same session resolution, so the code-work section below reaches exactly
   // the sessions that get the other three. Bounded; oldest forgotten first.
   const personThreads = new Set<string>();
-  const copies = createCopies(bb, { isPersonThread: (threadId) => personThreads.has(threadId) });
+  // Board copies follow visibility, independently of who receives chat instructions.
+  const copies = createCopies(bb, { newestBoard: async (threadId) => (await boards.versions(threadId)).at(-1) ?? null });
   // A reply whose ```ui block does not compile shows the user an error box in
   // place of the block. When such a turn ends, the thread is asked once to
   // send the reply again with the block fixed; MAX_REPAIRS_IN_A_ROW stops a
@@ -659,6 +659,7 @@ export default async function plugin(bb: BbPluginApi) {
       return { versions, shown: shownId === null || content === null ? null : { id: shownId, content }, clearedAt, copy: copies.activeFor(threadId), behind: await copies.behind(threadId) };
     },
     async board_start({ threadId, force }) {
+      await copies.ready;
       const { versions, clear } = await boardState(threadId);
       if (currentVersion(versions, clear?.at ?? null) !== null) return { status: "has-board" as const };
       // Asked once per thread, and once more after each clear that left its board behind.
@@ -677,14 +678,21 @@ export default async function plugin(bb: BbPluginApi) {
         // After a clear, only messages since it count: the board covers the work since the clear.
         const message = await newestChatMessage(threadId);
         if (message === null || (clear !== null && message < clear.seq)) return { status: "no-history" as const };
+        // The tab can open before the first reply. Forking then can fail
+        // (no session yet), disabling copies just as the first idle arrives.
+        if (!force && byCopy) {
+          const [last] = await bb.sdk.threads.events.list({ threadId, types: ["turn/completed"], order: "desc", limit: "1" });
+          if (last?.type !== "turn/completed" || (clear !== null && last.seq < clear.seq)) return { status: "busy" as const };
+        }
         // A board copy that already runs for the thread makes it: no second one.
-        const copy = byCopy ? ((await copies.startFirstBoard(threadId)) ?? { ok: true as const }) : null;
+        const copy = byCopy ? ((await copies.startFirstBoard(threadId, force ? "button" : "tab", clear?.at ?? null)) ?? { ok: true as const }) : null;
         if (copy?.ok !== true) {
           if (!force && thread.status !== "idle") return { status: "busy" as const };
+          if (!force && thread.parentThreadId != null) return { status: "failed" as const, message: "Could not copy this child thread." };
           const text = versions.length > 0 ? BOARD_RESTART_REQUEST : BOARD_START_REQUEST;
           await bb.sdk.threads.send({ threadId, mode: "queue-if-active", input: [{ type: "text", text, mentions: [] }] });
+          await bb.storage.kv.set(askedKey, { at: Date.now() });
         }
-        await bb.storage.kv.set(askedKey, { at: Date.now() });
         return { status: "asked" as const };
       } catch (cause) {
         return { status: "failed" as const, message: cause instanceof Error ? cause.message : String(cause) };

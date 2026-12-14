@@ -2,14 +2,13 @@
 // agent published with show_board (board-store.ts), rendered as a reply would
 // be: prose as markdown, each ```ui and ```app block live. Every version stays
 // in the picker, so a board is a point in time the user can go back to.
-// The tab is always there (a fixed tab): every thread has a board, which its
-// agent makes in its first turn and keeps current (instructions.ts). A thread
-// from before that gets its first board when the tab is first shown
+// The tab is always there (a fixed tab). A background copy makes the first
+// board after the first reply. Older threads can get their first board on open
 // (board_start). BoardOpener, mounted with every visible thread (a thread
 // header row that takes no space), makes the board the view a thread first
 // opens on, and opens it again when an Ultrastatus lands.
 //
-// A background copy brings the board up to date only when the user looks at
+// Later copies bring the board up to date when the user looks at
 // it (copies.ts): when the tab comes on screen (the selected tab of an open
 // side panel in a visible window), when the window comes back into focus on
 // it, or on Update now. A thread's turns only mark the board out of date;
@@ -468,8 +467,8 @@ function StartNote({ started }: { started: Started }): ReactElement | null {
           asked: "Asked the agent for a board. It shows here when it is ready.",
           "has-board": "The board is there; loading it…",
           "already-asked": "The agent was already asked for a board. Press Make it now to ask again.",
-          busy: "The agent is working now and makes the board before its turn ends.",
-          "no-history": "Nothing has happened in this thread yet. The board comes with the first message.",
+          busy: "Waiting for the agent to finish its turn.",
+          "no-history": "Nothing has happened in this thread yet. The board follows the first reply.",
           archived: "This thread is archived, so no board was asked for.",
         }[started.result];
   return (

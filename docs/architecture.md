@@ -663,9 +663,12 @@ pilot stored.
     BB's outline never lists, so they never count as answered.
   - `copies.ts`: background copies, hidden forks of a thread that write its
     board (a board update, a Status, an Ultrastatus), so its agent is never
-    interrupted. A copy re-reads the whole conversation, so a board update runs
-    only when the user looks at the board: after each turn of a thread a
-    person reads, `turn-work.ts` classifies the turn from its events (work,
+    interrupted. The first reply on a visible thread starts a copy on
+    `thread.idle`, including on visible children and model continuations.
+    No history is scheduled at startup. The empty tab and idle share a
+    per-thread reservation and the persisted `boardStart:<thread>` request.
+    A copy re-reads the conversation, so later updates wait for a look.
+    After each turn, `turn-work.ts` classifies the turn from its events (work,
     a board the agent published itself, or an empty turn such as a child's
     «No final output» wake-up) and keeps `boardWork:<thread>` in kv: the
     seq of the last finished turn read, and when work not on the board was noted.

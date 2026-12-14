@@ -253,7 +253,7 @@ describe("the Status board tab", () => {
   it("says why no board was asked for", async () => {
     bb.state.startResult = { status: "busy" };
     await renderTab();
-    expect(container.querySelector("[role=status]")?.textContent).toContain("The agent is working now");
+    expect(container.querySelector("[role=status]")?.textContent).toContain("Waiting for the agent to finish its turn.");
     bb.state.startResult = { status: "failed", message: "thread not found" };
     await act(async () => button("Make it now")?.click());
     await settle();

@@ -164,7 +164,7 @@ describe("the status board", () => {
     configure(session(ctx.threadId));
     configure(session("thr_other"));
     const copied = instructionsFor({ threadId: ctx.threadId, projectId: ctx.projectId });
-    expect(copied).toContain("A background copy of you brings it up to date from this conversation when the user opens the board after your turns did work");
+    expect(copied).toContain("A background copy makes the first board after your first reply");
     expect(copied).not.toContain("This thread has none yet");
 
     // bb refuses to fork these threads (their agent can't be forked): they keep their board themselves.
@@ -187,7 +187,7 @@ describe("the status board", () => {
     const thread = { status: "running", archivedAt: null as number | null };
     host.harness.sdk.stub("threads.get", async () => thread);
     host.harness.sdk.stub("threads.fork", async () => ({ id: "thr_copy01" }));
-    const events = [{ seq: 4, type: "item/completed", data: { item: { type: "agentMessage" } } }];
+    const events: { seq: number; type: string; data: unknown }[] = [{ seq: 4, type: "item/completed", data: { item: { type: "agentMessage" } } }];
     host.harness.sdk.stub("threads.events.list", async () => events);
     const begin = (force = false) => host.harness.callRpc("board_start", { threadId: ctx.threadId, force });
 
@@ -199,13 +199,16 @@ describe("the status board", () => {
     expect(host.harness.sdk.callsTo("threads.fork")).toEqual([]);
 
     events.push({ seq: 4, type: "item/completed", data: { item: { type: "agentMessage" } } });
+    expect(await begin()).toEqual({ status: "busy" });
+    expect(host.harness.sdk.callsTo("threads.fork")).toEqual([]);
+    events.unshift({ seq: 5, type: "turn/completed", data: {} });
     expect(await begin()).toEqual({ status: "asked" });
     expect(host.harness.sdk.callsTo("threads.fork").at(-1)?.[0]).toMatchObject({
       sourceThreadId: ctx.threadId,
       visibility: "hidden",
       lifecycleOwnerThreadId: ctx.threadId,
       pluginMetadata: { copyOf: ctx.threadId, purpose: "board" },
-      input: [{ type: "text", text: expect.stringContaining("[status board] The user opened this thread's status board") }],
+      input: [{ type: "text", text: expect.stringContaining("[status board] Bring this thread's status board up to date") }],
     });
     expect(host.harness.sdk.callsTo("threads.send")).toEqual([]);
     expect(await begin()).toEqual({ status: "already-asked" });
@@ -308,13 +311,152 @@ describe("the status board", () => {
     };
   }
 
-  it("never copies after a turn; brings the board up to date when the user looks at it after work, one copy at a time", async () => {
+  it.each([
+    { name: "ordinary", parentThreadId: null, sourceThreadId: null, originPluginId: null },
+    { name: "visible child", parentThreadId: "thr_parent", sourceThreadId: null, originPluginId: null },
+    { name: "model continuation", parentThreadId: null, sourceThreadId: "thr_old", originPluginId: "model-picker" },
+  ])("publishes the first board of a $name thread after a short answer, without a panel or a chat request", async (fields) => {
+    const { host, get } = await start();
+    const thread = makeThreadResponse({ id: ctx.threadId, ...fields, status: "idle" });
+    if (fields.parentThreadId !== null) {
+      const base = session(ctx.threadId);
+      expect(host.harness.registrations.agentConfigurationProvider!({ ...base, thread: { ...base.thread, parentThreadId: fields.parentThreadId } }).tools).toEqual([]);
+      expect(host.harness.registrations.instructionProvider!(ctx)).toBeNull();
+    }
+    const turns = threadEvents(host);
+    host.harness.sdk.stub("threads.get", async () => thread);
+    host.harness.sdk.stub("threads.fork", async () => ({ id: "thr_first" }));
+    host.harness.sdk.stub("threads.archive", async () => ({ ok: true }));
+    const idle = () => host.harness.behavior.emitThreadEvent("thread.idle", { thread, lastAssistantText: "Four." });
+    turns.long([{ type: "agentMessage", text: "Four." }]);
+    await idle();
+    expect(host.harness.sdk.callsTo("threads.fork")[0]?.[0]).toMatchObject({
+      sourceThreadId: thread.id, visibility: "hidden", pluginMetadata: { copyOf: thread.id, purpose: "board" },
+      input: [{ text: expect.stringContaining("even a single quick question") }],
+    });
+    await idle();
+    turns.work();
+    await idle();
+    await host.harness.callAgentTool("show_board", { content: report("Four.") }, { threadId: "thr_first" });
+    await host.harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: "thr_first", visibility: "hidden" }), lastAssistantText: "Published." });
+    expect(await get(null)).toMatchObject({ shown: { content: report("Four.") }, behind: true, copy: null });
+    turns.work();
+    await idle();
+    expect(host.harness.sdk.callsTo("threads.fork")).toHaveLength(1);
+    expect(host.harness.sdk.callsTo("threads.send")).toEqual([]);
+  });
+
+  it("shares one fork with a simultaneous panel open and clears the first turn even in the same millisecond", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { host, get } = await start();
+    const thread = makeThreadResponse({ id: ctx.threadId, status: "idle" });
+    threadEvents(host).work();
+    host.harness.sdk.stub("threads.get", async () => thread);
+    host.harness.sdk.stub("threads.fork", async () => ({ id: "thr_first" }));
+    host.harness.sdk.stub("threads.archive", async () => ({ ok: true }));
+    await Promise.all([
+      host.harness.behavior.emitThreadEvent("thread.idle", { thread, lastAssistantText: "Done." }),
+      host.harness.callRpc("board_look", { threadId: thread.id, explicit: false }),
+      host.harness.callRpc("board_start", { threadId: thread.id, force: false }),
+    ]);
+    await host.harness.callAgentTool("show_board", { content: report("First") }, { threadId: "thr_first" });
+    await host.harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: "thr_first", visibility: "hidden" }), lastAssistantText: "Published." });
+    expect(await get(null)).toMatchObject({ shown: { content: report("First") }, behind: false, copy: null });
+    expect(host.harness.sdk.callsTo("threads.fork")).toHaveLength(1);
+    expect(host.harness.sdk.callsTo("threads.send")).toEqual([]);
+  });
+
+  it("ignores hidden, archived, empty and unfinished turns and defers a queued follow-up", async () => {
+    const { host } = await start();
+    const thread = makeThreadResponse({ id: ctx.threadId, status: "idle" });
+    let latest = thread;
+    host.harness.sdk.stub("threads.get", async () => latest);
+    host.harness.sdk.stub("threads.fork", async () => ({ id: "thr_first" }));
+    const turns = threadEvents(host);
+    const idle = (fields: Partial<typeof thread> = {}) => host.harness.behavior.emitThreadEvent("thread.idle", { thread: { ...thread, ...fields }, lastAssistantText: "Done." });
+    turns.empty();
+    await idle();
+    const pending = turns.begin();
+    await idle();
+    pending.end();
+    await idle({ visibility: "hidden" });
+    await idle({ archivedAt: 100 });
+    expect(await host.bb.storage.kv.get("boardWork:thr_board")).toMatchObject({ behindAt: null });
+    latest = { ...thread, archivedAt: 100 };
+    await idle();
+    latest = { ...thread, queuedMessageCount: 1 };
+    turns.work();
+    await idle({ queuedMessageCount: 1 });
+    expect(host.harness.sdk.callsTo("threads.fork")).toHaveLength(0);
+    latest = thread;
+    turns.work();
+    await idle();
+    expect(host.harness.sdk.callsTo("threads.fork")).toHaveLength(1);
+  });
+
+  it("never sends a chat request when the automatic fork fails", async () => {
+    const { host } = await start();
+    const thread = makeThreadResponse({ id: ctx.threadId, status: "idle", parentThreadId: "thr_parent" });
+    host.harness.sdk.stub("threads.get", async () => thread);
+    host.harness.sdk.stub("threads.fork", async () => {
+      throw new Error("fork refused");
+    });
+    threadEvents(host).work();
+    await host.harness.behavior.emitThreadEvent("thread.idle", { thread, lastAssistantText: "Done." });
+    expect(host.harness.sdk.callsTo("threads.fork")).toHaveLength(1);
+    expect(host.harness.sdk.callsTo("threads.send")).toEqual([]);
+    expect(await host.harness.callRpc("board_look", { threadId: thread.id, explicit: false })).toEqual({ status: "not-copied" });
+    expect(await host.harness.callRpc("board_start", { threadId: thread.id, force: false })).toMatchObject({ status: "failed" });
+    expect(host.harness.sdk.callsTo("threads.send")).toEqual([]);
+  });
+
+  it("checks stored boards even if the agent didn't publish in the latest turn", async () => {
+    const { host, show } = await start();
+    const turns = threadEvents(host);
+    const thread = makeThreadResponse({ id: ctx.threadId, status: "idle" });
+    host.harness.sdk.stub("threads.get", async () => thread);
+    await show({ content: report("Already here") });
+    turns.work();
+    await host.harness.behavior.emitThreadEvent("thread.idle", { thread, lastAssistantText: "Done." });
+    expect(host.harness.sdk.callsTo("threads.fork")).toHaveLength(0);
+    expect(await host.harness.callRpc("board_get", { threadId: thread.id, id: null })).toMatchObject({ behind: true });
+  });
+
+  it("waits for a running copy to be restored on reload, even before agent configuration", async () => {
+    const host = createFakePluginHost({ pluginId: "genui" });
+    const thread = makeThreadResponse({ id: ctx.threadId, status: "idle" });
+    await host.bb.storage.kv.set("copy:thr_restore", { at: Date.now(), sourceId: thread.id, purpose: "board" });
+    const turns = threadEvents(host);
+    let resume!: () => void;
+    const delayed = new Promise<void>((resolve) => { resume = resolve; });
+    host.harness.sdk.stub("threads.get", async ({ threadId }: { threadId: string }) => {
+      if (threadId !== "thr_restore") return thread;
+      await delayed;
+      return makeThreadResponse({ id: threadId, status: "active", visibility: "hidden" });
+    });
+    await plugin(host.bb);
+    turns.work();
+    const idle = host.harness.behavior.emitThreadEvent("thread.idle", { thread, lastAssistantText: "Done." });
+    await new Promise((resolve) => setImmediate(resolve));
+    resume();
+    await idle;
+    expect(await host.harness.callRpc("board_get", { threadId: thread.id, id: null })).toMatchObject({ copy: { purpose: "board" } });
+    expect(host.harness.sdk.callsTo("threads.fork")).toHaveLength(0);
+  });
+
+  /** Later updates stay on demand, even after an earlier request that did not publish. */
+  async function afterFirstRequest(host: ReturnType<typeof createFakePluginHost>) {
+    await host.bb.storage.kv.set(`boardStart:${ctx.threadId}`, { at: Date.now() });
+    return threadEvents(host);
+  }
+
+  it("after the first board, brings the board up to date when the user looks at it after work, one copy at a time", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const { host } = await start();
     const logs: string[] = [];
     host.bb.log.info = (message: string) => void logs.push(message);
     host.harness.registrations.agentConfigurationProvider!(session(ctx.threadId));
-    const turns = threadEvents(host);
+    const turns = await afterFirstRequest(host);
     let next = 0;
     host.harness.sdk.stub("threads.fork", async () => ({ id: `thr_copy0${++next}` }));
     host.harness.sdk.stub("threads.archive", async () => ({ ok: true }));
@@ -383,8 +525,8 @@ describe("the status board", () => {
     expect(await board()).toMatchObject({ behind: false });
     expect(forks()).toBe(3);
 
-    // Threads no person reads (spawned by an agent or a plugin) are never marked, so never copied.
-    await idle("thr_unread");
+    // A hidden thread has no board work.
+    await host.harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: "thr_unread", visibility: "hidden" }), lastAssistantText: "Done." });
     expect(await host.bb.storage.kv.get("boardWork:thr_unread")).toBeUndefined();
   });
 
@@ -392,7 +534,7 @@ describe("the status board", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const { host } = await start();
     host.harness.registrations.agentConfigurationProvider!(session(ctx.threadId));
-    const turns = threadEvents(host);
+    const turns = await afterFirstRequest(host);
     let next = 0;
     host.harness.sdk.stub("threads.fork", async () => ({ id: `thr_copy0${++next}` }));
     host.harness.sdk.stub("threads.archive", async () => ({ ok: true }));
@@ -475,7 +617,7 @@ describe("the status board", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const { host } = await start();
     host.harness.registrations.agentConfigurationProvider!(session(ctx.threadId));
-    const turns = threadEvents(host);
+    const turns = await afterFirstRequest(host);
     turns.work();
     await host.harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: ctx.threadId }), lastAssistantText: "Done." });
     vi.setSystemTime(Date.now() + 1_000);
@@ -498,7 +640,7 @@ describe("the status board", () => {
   it("reads a thread's first finished turn even when a newer one is still running", async () => {
     const { host } = await start();
     host.harness.registrations.agentConfigurationProvider!(session(ctx.threadId));
-    const turns = threadEvents(host);
+    const turns = await afterFirstRequest(host);
     turns.work();
     turns.begin();
     await host.harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: ctx.threadId }), lastAssistantText: "Done." });
@@ -508,7 +650,7 @@ describe("the status board", () => {
   it("reads a long finished turn whose start is a page back, behind a turn still running", async () => {
     const { host } = await start();
     host.harness.registrations.agentConfigurationProvider!(session(ctx.threadId));
-    const turns = threadEvents(host);
+    const turns = await afterFirstRequest(host);
     // The change is early in a turn of 150 items; the newest page holds only its thinking.
     turns.long([{ type: "fileChange" }, ...Array.from({ length: 150 }, () => ({ type: "reasoning" })), { type: "agentMessage", text: "" }]);
     turns.begin();
@@ -520,7 +662,7 @@ describe("the status board", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const { host } = await start();
     host.harness.registrations.agentConfigurationProvider!(session(ctx.threadId));
-    const turns = threadEvents(host);
+    const turns = await afterFirstRequest(host);
     turns.work();
     await host.harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: ctx.threadId }), lastAssistantText: "Done." });
     host.harness.sdk.stub("threads.fork", async () => ({ id: "thr_copy01" }));
@@ -548,7 +690,7 @@ describe("the status board", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const { host, get } = await start();
     host.harness.registrations.agentConfigurationProvider!(session(ctx.threadId));
-    const turns = threadEvents(host);
+    const turns = await afterFirstRequest(host);
     turns.work();
     await host.harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: ctx.threadId }), lastAssistantText: "Done." });
     host.harness.sdk.stub("threads.fork", async () => ({ id: "thr_copy01" }));
@@ -583,7 +725,7 @@ describe("the status board", () => {
   it("forks one copy for looks from several clients at once, and none for an archived thread or one that can't be forked", async () => {
     const { host } = await start();
     host.harness.registrations.agentConfigurationProvider!(session(ctx.threadId));
-    const turns = threadEvents(host);
+    const turns = await afterFirstRequest(host);
     let release = () => {};
     host.harness.sdk.stub("threads.fork", () => new Promise((resolve) => (release = () => resolve({ id: "thr_copy01" }))));
     const thread = { archivedAt: null as number | null };
