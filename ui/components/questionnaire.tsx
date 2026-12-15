@@ -190,7 +190,7 @@ export function ChoiceList({
                   {option.text}
                   {option.recommended ? <RecommendedPill>{ballot?.words.recommendedPill}</RecommendedPill> : null}
                 </span>
-                {option.detail === null ? null : <span className="text-xs leading-4 text-muted-foreground [overflow-wrap:anywhere]">{option.detail}</span>}
+                {option.detail === null ? null : <span className="whitespace-pre-wrap text-xs leading-4 text-muted-foreground [overflow-wrap:anywhere]">{option.detail}</span>}
               </span>
             </button>
           );
