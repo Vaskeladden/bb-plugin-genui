@@ -228,6 +228,8 @@ export function BallotSend({ group }: { group: string }) {
   const done = sent !== null;
   // The thread moved on without an answer: nothing left to send.
   if (sent === null && blocks.every((block) => block.superseded)) return null;
+  const counts = blocks.flatMap(({ ballot }) => ballot.findingYes ?? []);
+  const sendLabel = counts.length ? `${words.send} · ${counts.reduce((sum, count) => sum + count, 0)} ${words.yes.toLowerCase()}` : words.send;
   const answered = blocks.some((block) => block.ballot.answered);
   // A later block of a reply still being written is not on screen yet: nothing goes until it is finished.
   const streaming = held !== null || blocks.some((block) => block.streaming);
@@ -270,7 +272,7 @@ export function BallotSend({ group }: { group: string }) {
           className="h-10 w-fit min-w-24 shrink-0 gap-1.5 px-5 text-[13px] font-semibold"
         >
           {done ? <Icon name="Check" aria-hidden className="size-3.5 shrink-0" /> : null}
-          {done ? words.sent : words.send}
+          {done ? words.sent : sendLabel}
         </BaseButton>
       </div>
     </div>

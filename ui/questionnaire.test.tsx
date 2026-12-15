@@ -499,6 +499,35 @@ describe("in Your next move", () => {
 });
 
 describe("in Norwegian", () => {
+  it("echoes a key only once when the label still includes it", async () => {
+    const code = `$a = "Ja"
+Form([Radio($a, ["Ja", "Nei"], label: "Dato (C1234)", finding: "C1234")], lang: "nb")`;
+    reply(code);
+    const [root] = await inReply(code);
+    await press(within(root!).getByRole("button", { name: "Send · 1 ja" }));
+    expect(posted()).toBe(`Dato (C1234): Ja (anbefalt)\n${answers(1, "nb")}`);
+  });
+
+  it("counts only Ja on finding Radios and keeps the keys in the answer", async () => {
+    const code = `$a = "Ja"
+$b = "Ja"
+Form([
+  Radio($a, ["Ja", "Nei", "Vent"], label: "Rette datoen?", finding: "C1234"),
+  Radio($b, ["Ja", "Nei", "Vent"], label: "Rette tiden?", finding: "C1235")
+], lang: "nb")`;
+    reply(code);
+    const [root] = await inReply(code);
+    const view = within(root!);
+    expect(root!.textContent).not.toContain("C1234");
+    expect(view.getByRole("button", { name: "Send · 2 ja" })).toBeTruthy();
+    await press(view.getAllByRole("radio", { name: "Vent" })[0]!);
+    expect(view.getByRole("button", { name: "Send · 1 ja" })).toBeTruthy();
+    await press(view.getAllByRole("radio", { name: "Annet" })[1]!);
+    fireEvent.change(view.getByRole("textbox"), { target: { value: "ja, kjør" } });
+    await press(view.getByRole("button", { name: "Send · 0 ja" }));
+    expect(posted()).toBe(`Rette datoen? (C1234): Vent\nRette tiden? (C1235): Annet: ja, kjør\n${answers(1, "nb")}`);
+  });
+
   it("shows and sends the design's words", async () => {
     const code = `$hvem = "Bare kunden"
 $beskjed = "Push i appen"
