@@ -229,7 +229,7 @@ export function BallotSend({ group }: { group: string }) {
   // The thread moved on without an answer: nothing left to send.
   if (sent === null && blocks.every((block) => block.superseded)) return null;
   const counts = blocks.flatMap(({ ballot }) => ballot.findingYes ?? []);
-  const sendLabel = counts.length ? `${words.send} · ${counts.reduce((sum, count) => sum + count, 0)} ja` : words.send;
+  const sendLabel = counts.length ? `${words.send} · ${counts.reduce((sum, count) => sum + count, 0)} ${words.yes.toLowerCase()}` : words.send;
   const answered = blocks.some((block) => block.ballot.answered);
   // A later block of a reply still being written is not on screen yet: nothing goes until it is finished.
   const streaming = held !== null || blocks.some((block) => block.streaming);

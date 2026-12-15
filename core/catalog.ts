@@ -271,7 +271,7 @@ export const COMPONENTS = {
   },
   Radio: {
     group: "Inputs",
-    params: [{ name: "value", kind: "binding", holds: "scalar" }, { name: "options", kind: "list" }, label, { name: "finding", kind: "string", optional: true }],
+    params: [{ name: "value", kind: "binding", holds: "scalar" }, { name: "options", kind: "list" }, label, { name: "finding", kind: "string", optional: true, unlisted: true }],
     summary: "{value,detail} options",
   },
   Select: {

@@ -499,6 +499,15 @@ describe("in Your next move", () => {
 });
 
 describe("in Norwegian", () => {
+  it("echoes a key only once when the label still includes it", async () => {
+    const code = `$a = "Ja"
+Form([Radio($a, ["Ja", "Nei"], label: "Dato (C1234)", finding: "C1234")], lang: "nb")`;
+    reply(code);
+    const [root] = await inReply(code);
+    await press(within(root!).getByRole("button", { name: "Send · 1 ja" }));
+    expect(posted()).toBe(`Dato (C1234): Ja (anbefalt)\n${answers(1, "nb")}`);
+  });
+
   it("counts only Ja on finding Radios and keeps the keys in the answer", async () => {
     const code = `$a = "Ja"
 $b = "Ja"

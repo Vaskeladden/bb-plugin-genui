@@ -186,7 +186,8 @@ function field(walk: Walk, node: UiNode, binding: Binding): void {
   const key = node.props.finding;
   if (node.type === "Radio" && typeof key === "string" && key.trim()) {
     // Keep the finding key in the Send echo, out of the visible question.
-    label += ` (${key.trim()})`;
+    const marker = `(${key.trim()})`;
+    if (!label.toLowerCase().includes(marker.toLowerCase())) label += ` ${marker}`;
     const yes = binding.value === "Ja" && walk.picks.other[question] === undefined;
     walk.findingYes = (walk.findingYes ?? 0) + Number(yes);
   }
