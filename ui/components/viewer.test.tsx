@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-// Full screen while BB shows threads side by side: the view covers the pane
-// of the block that opened it, not the whole window across both threads.
+// Full screen while BB shows threads side by side, or one thread with its side
+// panel open: the view covers the pane of the block that opened it, not the
+// whole window across both threads or under bb's native browser panel.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -28,6 +29,30 @@ function split(count: number): HTMLElement {
   panes[0]!.getBoundingClientRect = () => DOMRect.fromRect({ x: PANE.left, y: PANE.top, width: PANE.width, height: PANE.height });
   const block = document.createElement("div");
   panes[0]!.append(block);
+  return block;
+}
+
+/** One thread in BB's resizable layout: its column, holding the pane, beside a side panel `sideWidth` wide. */
+function sidePanel(sideWidth: number): HTMLElement {
+  const group = document.createElement("div");
+  group.setAttribute("data-panel-group", "");
+  group.setAttribute("data-panel-group-id", "g1");
+  const column = document.createElement("div");
+  const side = document.createElement("div");
+  for (const [panel, id] of [[column, "thread-detail-timeline-panel"], [side, "thread-detail-secondary-panel"]] as const) {
+    panel.setAttribute("data-panel", "");
+    panel.setAttribute("data-panel-group-id", "g1");
+    panel.setAttribute("data-panel-id", id);
+    group.append(panel);
+  }
+  side.getBoundingClientRect = () => DOMRect.fromRect({ x: PANE.left + PANE.width, y: 0, width: sideWidth, height: PANE.height });
+  const pane = document.createElement("div");
+  pane.setAttribute("data-split-pane-id", "pane-1");
+  pane.getBoundingClientRect = () => DOMRect.fromRect({ x: PANE.left, y: PANE.top, width: PANE.width, height: PANE.height });
+  column.append(pane);
+  document.body.append(group);
+  const block = document.createElement("div");
+  pane.append(block);
   return block;
 }
 
@@ -69,6 +94,19 @@ describe("FullScreen in BB's split view", () => {
     const rest = view.previousElementSibling as HTMLElement;
     act(() => rest.click());
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("covers only the thread's column when its side panel (bb's browser) is open beside it", () => {
+    host = sidePanel(445);
+    const view = open();
+    expect([view.style.top, view.style.left, view.style.width, view.style.height]).toEqual(["0px", "320px", "560px", "900px"]);
+  });
+
+  it("fills the window with one pane and the side panel closed", () => {
+    host = sidePanel(0);
+    const view = open();
+    expect(view.style.left).toBe("");
+    expect(view.previousElementSibling).toBeNull();
   });
 
   it("fills the window when BB shows one pane", () => {
