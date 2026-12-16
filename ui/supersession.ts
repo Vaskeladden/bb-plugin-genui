@@ -7,6 +7,8 @@ export interface OutlineItem {
   readonly role: "assistant" | "user";
   /** A user row the user did not write (see `isMachineMessage`): it answers nothing. */
   readonly machine?: boolean;
+  /** Verified against the timeline row's last event, even during a running turn. */
+  readonly completed?: boolean;
 }
 
 /**
@@ -63,12 +65,13 @@ export function hasLaterUserMessage(items: readonly OutlineItem[] | null, anchor
   return hasLaterRow(items, anchorId, (item) => item.machine !== true);
 }
 
-/**
- * Whether any user row follows the message `anchorId`, a machine's too: the
- * turn that wrote that reply is over, and its text is finished. Null as above.
- */
-export function hasLaterTurn(items: readonly OutlineItem[] | null, anchorId: string): boolean | null {
-  return hasLaterRow(items, anchorId, () => true);
+/** An outline can already contain the streaming tail. Earlier messages are settled. */
+export function replyFinished(items: readonly OutlineItem[] | null, anchorId: string): boolean {
+  if (!items) return false;
+  const index = items.findIndex((item) => item.id === anchorId);
+  if (index < 0) return false;
+  return items[index]?.completed === true || items.slice(index + 1).some((item) => item.role === "assistant")
+    || hasLaterRow(items, anchorId, () => true) === true;
 }
 
 function hasLaterRow(items: readonly OutlineItem[] | null, anchorId: string, counts: (item: OutlineItem) => boolean): boolean | null {
@@ -99,26 +102,24 @@ export interface OpenReplies {
 
 /**
  * The assistant replies the user has not answered: those after the last
- * message the user wrote (by the rules of `hasLaterUserMessage`). The replies
- * of the newest turn count only with `newest` (the turn has finished): while
- * it runs, its text is still being written.
+ * message the user wrote (by the rules of `hasLaterUserMessage`). During a running turn
+ * only the last message may still be growing.
  */
 export function openReplies(items: readonly OutlineItem[] | null, { newest = true }: { newest?: boolean } = {}): OpenReplies {
   if (items === null) return { ids: [], turns: 0 };
   let highest = -1;
   let written = -1;
-  let newestUser = -1;
   items.forEach((item, index) => {
     if (item.role !== "user") return;
     const seq = userSeq(item.id);
     if (seq !== null && seq < highest) return;
     if (item.machine !== true) written = index;
-    newestUser = index;
     if (seq !== null) highest = seq;
   });
   const open: number[] = [];
-  const end = newest ? items.length : newestUser;
-  for (let index = written + 1; index < end; index++) if (items[index]?.role === "assistant") open.push(index);
+  for (let index = written + 1; index < items.length; index++) if (items[index]?.role === "assistant") open.push(index);
+  const last = open.at(-1);
+  if (!newest && last !== undefined && !replyFinished(items, items[last]!.id)) open.pop();
   const kept = open.slice(-MAX_OPEN_REPLIES);
   const first = kept[0];
   if (first === undefined) return { ids: [], turns: 0 };

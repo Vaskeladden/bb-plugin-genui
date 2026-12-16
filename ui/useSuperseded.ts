@@ -1,14 +1,13 @@
 // Whether the user has moved on from the reply holding a block: the thread
 // has a message the user wrote after it (a CI result or another thread's
 // message arriving in between leaves its questions open). Every block of a thread shares one outline
-// read and one realtime subscription; the outline is read again only when a
-// thread event can add or drop a user message, so a streaming reply costs
-// nothing. Works for blocks scrolled out of BB's virtualized timeline too,
+// read and one realtime subscription; the outline is read again when the conversation changes or a
+// message finishes, never for individual streaming deltas. Works for blocks scrolled out of BB's virtualized timeline too,
 // since it reads the thread from the server, not the DOM.
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useSdk, type PluginBrowserBbSdk as Sdk } from "@get-bb/plugin-sdk/app";
 import { useThreadRunning } from "./ballot";
-import { affectsConversation, hasLaterTurn, hasLaterUserMessage, isMachineMessage, openReplies, type OpenReplies, type OutlineItem } from "./supersession";
+import { affectsConversation, replyFinished, hasLaterUserMessage, isMachineMessage, openReplies, type OpenReplies, type OutlineItem } from "./supersession";
 
 /** Coalesces the burst of events a send produces into one read. */
 const REFRESH_DELAY_MS = 150;
@@ -20,8 +19,13 @@ interface ThreadEntry {
   readonly listeners: Set<() => void>;
   readonly unsubscribe: () => void;
   readonly abort: AbortController;
-  /** A read is in flight. */
+  /** An outline read is in flight. */
   fetching: boolean;
+  /** A completion after a delta may be the end of a new message. */
+  sawText: boolean;
+  /** Check each outline once and remember a completed tail across refreshes. */
+  checking?: readonly OutlineItem[];
+  verified?: string;
   /** Something changed while the read was in flight; read again after it. */
   stale: boolean;
   refreshTimer: number | undefined;
@@ -57,6 +61,38 @@ class ThreadOutlines {
     if (entry !== undefined) this.schedule(entry, threadId);
   }
 
+  /** The SDK outline includes partial messages. The timeline row ends at the
+   * last delta until BB records the matching item/completed. Read just that
+   * event, shared by all the fences and the composer. Tool calls can overlap
+   * a message, so their completion alone is not proof it finished. */
+  async checkTail(threadId: string, items: readonly OutlineItem[]): Promise<void> {
+    const entry = this.entries.get(threadId);
+    const tail = items.at(-1);
+    if (!entry || entry.items !== items || entry.checking === items || tail?.role !== "assistant" || tail.completed) return;
+    entry.checking = items;
+    const signal = entry.abort.signal;
+    try {
+      const { rows } = await this.sdk.threads.timeline({ threadId, segmentLimit: "1", deferContent: "true", signal });
+      const row = rows.find((candidate) => candidate.id === tail.id);
+      if (!row || row.kind !== "conversation") {
+        if (!signal.aborted && entry.items === items) this.schedule(entry, threadId, 4000);
+        return;
+      }
+      const seq = row.sourceSeqEnd;
+      const [event] = await this.sdk.threads.events.list({
+        threadId, types: ["item/completed"], afterSeq: String(seq - 1), beforeSeq: String(seq + 1), limit: "1", signal,
+      });
+      if (event?.type !== "item/completed" || event.seq !== seq || event.data.item.type !== "agentMessage"
+        || !tail.id.endsWith(`|item:${event.data.item.id}`) || entry.items?.at(-1)?.id !== tail.id) return;
+      entry.verified = tail.id;
+      entry.items = [...entry.items.slice(0, -1), { ...tail, completed: true }];
+      for (const listener of entry.listeners) listener();
+    } catch {
+      // A transient failure must not leave the last form waiting for the turn to end.
+      if (!signal.aborted && entry.items === items) this.schedule(entry, threadId, 4000);
+    }
+  }
+
   private open(threadId: string): ThreadEntry {
     const entry: ThreadEntry = {
       items: null,
@@ -65,11 +101,16 @@ class ThreadOutlines {
         event: "thread:changed",
         threadId,
         callback: (change) => {
-          if (affectsConversation(change)) this.schedule(entry, threadId);
+          const types = change.metadata?.eventTypes;
+          if (types?.includes("item/agentMessage/delta")) entry.sawText = true;
+          const completed = types?.includes("item/completed") && (entry.sawText || entry.checking === entry.items);
+          if (completed) entry.sawText = false;
+          if (completed || affectsConversation(change)) this.schedule(entry, threadId);
         },
       }),
       abort: new AbortController(),
       fetching: false,
+      sawText: false,
       stale: false,
       refreshTimer: undefined,
       releaseTimer: undefined,
@@ -100,12 +141,12 @@ class ThreadOutlines {
     }
   }
 
-  private schedule(entry: ThreadEntry, threadId: string): void {
+  private schedule(entry: ThreadEntry, threadId: string, delay = REFRESH_DELAY_MS): void {
     if (entry.refreshTimer !== undefined) return;
     entry.refreshTimer = window.setTimeout(() => {
       entry.refreshTimer = undefined;
       this.refresh(entry, threadId);
-    }, REFRESH_DELAY_MS);
+    }, delay);
   }
 
   private refresh(entry: ThreadEntry, threadId: string): void {
@@ -119,13 +160,15 @@ class ThreadOutlines {
       .conversationOutline({ threadId, signal: entry.abort.signal })
       .then(
         ({ items }) => {
-          entry.items = items.map(({ id, role, preview }) => ({ id, role, machine: role === "user" && isMachineMessage(preview) }));
+          entry.items = items.map(({ id, role, preview }) => ({ id, role, completed: id === entry.verified, machine: role === "user" && isMachineMessage(preview) }));
           for (const listener of entry.listeners) listener();
         },
-        // A failed read keeps the last outline; the next change reads again. Without one,
+        // A failed read keeps the last outline until the retry. Without one,
         // replies count as unanswered, as they did before any outline: not left provisional.
         () => {
-          if (entry.items !== null || entry.abort.signal.aborted) return;
+          if (entry.abort.signal.aborted) return;
+          this.schedule(entry, threadId, 4000);
+          if (entry.items !== null) return;
           entry.items = [];
           for (const listener of entry.listeners) listener();
         },
@@ -223,17 +266,27 @@ export function useSuperseded(threadId: string, messageId: string): boolean | nu
   return verdict === "pending" ? null : false;
 }
 
-/**
- * Whether the reply `messageId` may still be growing: its thread's agent runs
- * and no later turn has started. A block on screen may then be followed by
- * another that is not written yet. False without a composer to say it runs.
- */
-export function useReplyWriting(threadId: string, messageId: string): boolean {
-  const running = useThreadRunning(threadId);
+function useReplies(threadId: string, running: boolean) {
   const store = outlinesFor(useSdk());
   const subscribe = useCallback((listener: () => void) => store.listen(threadId, listener), [store, threadId]);
-  const finished = useSyncExternalStore(subscribe, () => hasLaterTurn(store.items(threadId), messageId) === true);
-  return running && !finished;
+  const items = useSyncExternalStore(subscribe, () => store.items(threadId));
+  useEffect(() => {
+    if (running && items) void store.checkTail(threadId, items);
+  }, [store, threadId, running, items]);
+  return items;
+}
+
+/** A closed fence may still be followed by another in the same message. */
+export function useReplyWriting(threadId: string, messageId: string): boolean {
+  const running = useThreadRunning(threadId);
+  const items = useReplies(threadId, running);
+  const listed = items?.some((item) => item.id === messageId);
+  const store = outlinesFor(useSdk());
+  useEffect(() => {
+    // A fence may appear after the outline was read, even without streaming deltas.
+    if (running && listed === false && messageId.startsWith(threadId + ":assistant:")) store.reread(threadId);
+  }, [store, threadId, messageId, running, listed]);
+  return running && !replyFinished(items, messageId);
 }
 
 /**
@@ -252,14 +305,13 @@ export function useReplyIndex(threadId: string, messageId: string): number | nul
 
 /**
  * The replies of thread `threadId` whose questions the user has not answered
- * (see `openReplies`), from the same shared outline; the newest turn's only
- * while the thread is not `running`. Empty until the outline is read. When a
+ * (see `openReplies`), from the same shared outline; including
+ * finished messages in the running turn. Empty until the outline is read. When a
  * turn ends, the outline is read again, so its reply is listed.
  */
 export function useOpenReplies(threadId: string, running: boolean): OpenReplies {
   const store = outlinesFor(useSdk());
-  const subscribe = useCallback((listener: () => void) => store.listen(threadId, listener), [store, threadId]);
-  const items = useSyncExternalStore(subscribe, () => store.items(threadId));
+  const items = useReplies(threadId, running);
   const wasRunning = useRef(running);
   useEffect(() => {
     if (wasRunning.current && !running) store.reread(threadId);

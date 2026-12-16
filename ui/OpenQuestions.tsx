@@ -10,15 +10,14 @@
 // One Send under the box answers every block of the reply at once
 // (ui/components/questionnaire.tsx).
 //
-// While the agent's turn runs, only questions from earlier turns show: the
-// running turn's text is still being written. A Status or Ultrastatus report
+// A completed message can ask while its turn keeps running. A Status or Ultrastatus report
 // a background copy wrote (copies.ts) asks here too, until the thread's own
 // agent replies; its answer says which report it answers.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactElement, type RefObject } from "react";
 import { useComposer, useRealtime, useRpc, useSdk } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@/components/ui/icon";
 import { compile } from "../core";
-import { renderedIndex, storedUiIds } from "../core/fences";
+import { findFences, renderedIndex, storedUiIds } from "../core/fences";
 import { boardSegments } from "../core/board";
 import { asksQuestion } from "../core/questions";
 import { BOARD_COPY_CHANNEL } from "../board-channel";
@@ -30,10 +29,10 @@ import { InNextMoveContext } from "./runtime";
 import { storedIndex, storedStateKey } from "./storedUi";
 import { BallotSend } from "./components/questionnaire";
 import { MAX_TURNS, replyTexts } from "./replyText";
-import { nextMoveKey, showInNextMove } from "./nextMove";
+import { nextMoveKey, showInNextMove, useReplacedQuestion } from "./nextMove";
 import { openFromNothing } from "./components/motion";
 import type { OpenReplies } from "./supersession";
-import { useOpenReplies } from "./useSuperseded";
+import { useOpenReplies, useReplyIndex } from "./useSuperseded";
 
 /** One ```ui block of a reply that asks the user something. */
 export interface QuestionBlock {
@@ -57,6 +56,8 @@ type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
 
 /** The ```ui blocks of a reply's text that ask something; a block that does not compile asks nothing. */
 export function questionBlocks(messageId: string, text: string): QuestionBlock[] {
+  const lines = text.split("\n");
+  if (findFences(lines).some((fence) => fence.language === "ui" && fence.close === lines.length)) return [];
   return boardSegments(text).flatMap((segment) => {
     if (segment.kind !== "block" || segment.language !== "ui") return [];
     const { program } = compile(segment.code);
@@ -261,6 +262,8 @@ function useOpensSmoothly(open: boolean): RefObject<HTMLElement | null> {
 
 function OpenQuestions({ threadId, running }: { threadId: string; running: boolean }): ReactElement | null {
   const replyBlocks = useQuestionBlocks(threadId, useOpenReplies(threadId, running));
+  const index = useReplyIndex(threadId, replyBlocks[0]?.messageId ?? "");
+  useReplacedQuestion(threadId, index, true);
   // A copy's report came after the thread's last reply (its own agent's next reply drops it): it asks now.
   const copyBlocks = useCopyQuestions(threadId, running);
   const blocks = copyBlocks.length > 0 ? copyBlocks : replyBlocks;

@@ -81,7 +81,7 @@ export type ReplyText =
 
 /**
  * The text of reply `messageId` with the ```ui block `body` in it, read once
- * `wanted` (its turn finished). A read that fails, misses the reply or has
+ * `wanted` (its message finished). A read that fails, misses the reply or has
  * not the block yet (a reply read before its text was whole) is tried again;
  * after a few tries a reply still without the block is "ready" with what was
  * read, and a read that keeps failing or does not answer within

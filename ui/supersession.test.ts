@@ -116,8 +116,8 @@ describe("openReplies", () => {
     expect(openReplies([user(1), reply("old"), user(5), reply("new")])).toEqual({ ids: ["new"], turns: 1 });
   });
 
-  it("leaves out the newest turn while it runs", () => {
-    expect(openReplies([user(1), reply("a1"), reply("a2")], { newest: false })).toEqual({ ids: [], turns: 0 });
+  it("leaves out only the unfinished message while a turn runs", () => {
+    expect(openReplies([user(1), reply("a1"), reply("a2")], { newest: false })).toEqual({ ids: ["a1"], turns: 1 });
   });
 
   it("lists a reply that a machine message has pushed up, with the turns to read", () => {

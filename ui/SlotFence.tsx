@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, type Ref } from "react";
 import type { ExperimentalCodeFenceRendererProps } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@/components/ui/icon";
 import { Fence, useThreadActions, type FenceLanguage } from "./Fence";
+import { holdGroup } from "./ballot";
 import { useInNextMove } from "./nextMove";
 import { glideFrom } from "./components/motion";
 
@@ -12,6 +13,8 @@ export function SlotFence({ code, language, status, index, message, Original }: 
   const actions = useThreadActions();
   const inNextMove = useInNextMove(message.id, index);
   const box = useFoldGlide(inNextMove);
+  useLayoutEffect(() => language === "ui" && status !== "closed" ? holdGroup(`${message.threadId}\n${message.id}`, false) : undefined,
+    [language, status, message.threadId, message.id]);
   if (language !== "ui" && language !== "app") return <Original />;
   // Shown in "Your next move" above the message field: answered there, not twice.
   if (language === "ui" && inNextMove) {

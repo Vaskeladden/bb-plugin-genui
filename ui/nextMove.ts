@@ -2,7 +2,7 @@
 // message field right now. The reply's own copy of such a block folds to one
 // line pointing there, so a question is answered in one place. Blocks are
 // separate React roots, so this is a module-level store they subscribe to.
-import { useSyncExternalStore } from "react";
+import { useLayoutEffect, useSyncExternalStore } from "react";
 
 /** Block key → how many boxes show it: a thread can have more than one message field on screen. */
 const shown = new Map<string, number>();
@@ -38,4 +38,24 @@ function subscribe(listener: () => void): () => void {
 export function useInNextMove(messageId: string, block: number | string): boolean {
   const key = nextMoveKey(messageId, block);
   return useSyncExternalStore(subscribe, () => shown.has(key));
+}
+
+// Finished questions in the timeline and the composer (even folded).
+// A later progress update asks nothing and cannot replace a question.
+const questions = new Map<symbol, { thread: string; index: number }>();
+
+export function useReplacedQuestion(thread: string, index: number | null, ready: boolean): boolean {
+  useLayoutEffect(() => {
+    if (index === null || !ready) return;
+    const key = Symbol();
+    questions.set(key, { thread, index });
+    changed();
+    return () => {
+      questions.delete(key);
+      changed();
+    };
+  }, [thread, index, ready]);
+  return useSyncExternalStore(subscribe, () =>
+    index !== null && [...questions.values()].some((other) => other.thread === thread && other.index > index),
+  );
 }

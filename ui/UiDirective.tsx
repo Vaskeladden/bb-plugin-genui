@@ -6,6 +6,7 @@ import { useComposer, useRpc, useSdk, type PluginMessageDirectiveProps } from "@
 import { compile } from "../core";
 import type { rpcContract } from "../server";
 import { useAnswerComposers } from "./answerSheet";
+import { sendToThread } from "./send";
 import { holdGroup } from "./ballot";
 import { LiveUi, RenderFailure, type AnswerTarget } from "./LiveUi";
 import { useAssetLoader, useAudioLoader, useImageLoader, useLoadedData, useTextLoader } from "./useLoadedData";
@@ -101,9 +102,7 @@ function StoredUi({
       messageId,
       fence: storedIndex(messageId, id),
       reply,
-      send: async (text) => {
-        await sdk.threads.send({ threadId, mode: "queue-if-active", input: [{ type: "text", text, mentions: [] }] });
-      },
+      send: (text, form) => sendToThread(sdk, threadId, text, form),
     }),
     [sdk, threadId, messageId, id, reply],
   );

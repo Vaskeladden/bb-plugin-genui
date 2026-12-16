@@ -6,7 +6,7 @@
 // is a module-level store per thread that each block subscribes to. The
 // pure rules (order, writing the block, following it through the user's
 // edits) are in core/answers.ts.
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { answersText, trackBlock, writeBlock, type StagedEntry, type WrittenBlock } from "../core/answers";
 import { forgetRunning, reportRunning } from "./ballot";
@@ -458,10 +458,10 @@ export function useAnswerComposers(composers: readonly PluginComposerApi[]): voi
       for (const release of detach) release();
     };
   }, [identity]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     for (const { composer, sheet } of threads) sheet.observe(composer);
     // A questionnaire's Send waits while its reply is still being written.
     reportRunning(reporter, composers);
   });
-  useEffect(() => () => forgetRunning(reporter), [reporter]);
+  useLayoutEffect(() => () => forgetRunning(reporter), [reporter]);
 }
