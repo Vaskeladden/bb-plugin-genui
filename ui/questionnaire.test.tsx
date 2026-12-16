@@ -32,7 +32,7 @@ const { sdk, rpc, threads, composer, stored, toastError } = vi.hoisted(() => {
         return Promise.resolve(seq === 42 ? [{ type: "item/completed", seq, data: { item } }] : []);
       }) },
       conversationOutline: ({ threadId }: { threadId: string }) =>
-        Promise.resolve({ items: (threads[threadId] ?? []).map(({ id, role, text }) => ({ id, role, preview: text.slice(0, 200) })) }),
+        Promise.resolve({ items: (threads[threadId] ?? []).map(({ id, role, text, sourceSeqEnd }) => ({ id, role, messageSeq: sourceSeqEnd, preview: text.slice(0, 200) })) }),
       timeline: ({ threadId }: { threadId: string }) =>
         Promise.resolve({ rows: (threads[threadId] ?? []).map((row) => ({ ...row, kind: "conversation" })), timelinePage: { olderCursor: null } }),
     },
@@ -626,6 +626,28 @@ describe("one message per questionnaire", () => {
     expect(send(inline!).disabled).toBe(false);
   });
 
+  it.each(["[ci watcher] Green", "Yes\nAnswer to form earlier#1"])("waits for completion across mid-message input: %s", async (text) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const id = reply(ASK);
+    composer.running = true;
+    threads[id]![1]!.sourceSeqEnd = 39;
+    threads[id]!.push({ id: id + ":user-seed:40", role: "user", text });
+    const [inline] = await inReply(ASK);
+    const banner = render(<OpenQuestionsBanner />);
+    await settle();
+    expect(inline!.querySelector("[data-genui-send] button:enabled")).toBeNull();
+    expect(banner.container.querySelector("[data-genui-send]")).toBeNull();
+    threads[id]![1]!.sourceSeqEnd = 42;
+    await act(async () => {
+      sdk.changes.get(id)!({ changes: ["events-appended"], metadata: { eventTypes: ["item/completed"] } });
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    await settle();
+    expect(send(banner.container).disabled).toBe(false);
+    await press(send(banner.container));
+    expect(posted()).toBe(`${RECOMMENDED}\n${answers()}`);
+  });
+
   it("opens inline and in Your next move on completion without waiting for a new turn", async () => {
     const id = reply(ASK);
     composer.running = true;
@@ -677,8 +699,9 @@ describe("one message per questionnaire", () => {
     expect(send(root!).disabled).toBe(true);
     expect(root!.textContent).toContain("Send opens when the reply is finished");
     cleanup();
-    // Another turn has started since (a CI result): that reply is finished.
+    // A CI result after the finished reply does not answer it.
     const id = reply(ASK);
+    threads[id]![1]!.sourceSeqEnd = 42;
     threads[id]!.push({ id: `${id}:user:2`, role: "user", text: "[ci watcher] Checks passed" });
     const [later] = await inReply(ASK);
     expect(send(later!).disabled).toBe(false);

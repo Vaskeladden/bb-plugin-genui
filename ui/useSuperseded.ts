@@ -25,7 +25,7 @@ interface ThreadEntry {
   sawText: boolean;
   /** Check each outline once and remember a completed tail across refreshes. */
   checking?: readonly OutlineItem[];
-  verified?: string;
+  verified?: { id: string; seq: number };
   /** Something changed while the read was in flight; read again after it. */
   stale: boolean;
   refreshTimer: number | undefined;
@@ -77,20 +77,24 @@ class ThreadOutlines {
     entry.checking = items;
     const signal = entry.abort.signal;
     try {
-      const { rows } = await this.sdk.threads.timeline({ threadId, segmentLimit: "1", deferContent: "true", signal });
-      const row = rows.find((candidate) => candidate.id === tail.id);
-      if (!row || row.kind !== "conversation") {
-        if (!signal.aborted && entry.items === items) this.schedule(entry, threadId, true);
-        return;
+      let seq = tail.messageSeq;
+      if (seq === undefined) {
+        // Older BB versions expose this only on the timeline.
+        const { rows } = await this.sdk.threads.timeline({ threadId, segmentLimit: "1", deferContent: "true", signal });
+        const row = rows.find((candidate) => candidate.id === tail.id);
+        if (!row || row.kind !== "conversation") {
+          if (!signal.aborted && entry.items === items) this.schedule(entry, threadId, true);
+          return;
+        }
+        seq = row.sourceSeqEnd;
       }
-      const seq = row.sourceSeqEnd;
       const [event] = await this.sdk.threads.events.list({
         threadId, types: ["item/completed"], afterSeq: String(seq - 1), beforeSeq: String(seq + 1), limit: "1", signal,
       });
       if (event?.type !== "item/completed" || event.seq !== seq || event.data.item.type !== "agentMessage"
         || !tail.id.endsWith(`|item:${event.data.item.id}`) || entry.items !== items) return;
-      entry.verified = tail.id;
-      entry.items = items.map((item) => item === tail ? { ...item, completed: true } : item);
+      entry.verified = { id: tail.id, seq };
+      entry.items = items.map((item) => item === tail ? { ...item, messageSeq: seq, completed: true } : item);
       for (const listener of entry.listeners) listener();
     } catch {
       // A transient failure must not leave the last form waiting for the turn to end.
@@ -171,7 +175,14 @@ class ThreadOutlines {
       .conversationOutline({ threadId, signal: entry.abort.signal })
       .then(
         ({ items }) => {
-          entry.items = items.map(({ id, role, preview }) => ({ id, role, completed: id === entry.verified, machine: role === "user" && isMachineMessage(preview) }));
+          entry.items = items.map((item) => ({
+            id: item.id,
+            role: item.role,
+            messageSeq: "messageSeq" in item && typeof item.messageSeq === "number" ? item.messageSeq :
+              item.id === entry.verified?.id ? entry.verified.seq : undefined,
+            completed: item.id === entry.verified?.id,
+            machine: item.role === "user" && isMachineMessage(item.preview),
+          }));
           for (const listener of entry.listeners) listener();
         },
         // A failed read keeps the last outline until the retry. Without one,

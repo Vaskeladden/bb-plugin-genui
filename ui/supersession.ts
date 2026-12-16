@@ -7,6 +7,8 @@ export interface OutlineItem {
   readonly role: "assistant" | "user";
   /** A user row the user did not write (see `isMachineMessage`): it answers nothing. */
   readonly machine?: boolean;
+  /** Last event of an assistant message, or the request event of a user message. */
+  readonly messageSeq?: number;
   /** Verified against the timeline row's last event, even during a running turn. */
   readonly completed?: boolean;
 }
@@ -62,31 +64,39 @@ function userSeq(id: string): number | null {
  * reply: BB's outline can list a rejected steer, sent long before, at its end.
  */
 export function hasLaterUserMessage(items: readonly OutlineItem[] | null, anchorId: string): boolean | null {
-  return hasLaterRow(items, anchorId, (item) => item.machine !== true);
+  if (items === null) return null;
+  const anchor = items.findIndex((item) => item.id === anchorId);
+  return anchor === -1 ? null : answered(items, anchor, lastWritten(items));
 }
 
-/** An outline can already contain the streaming tail. Earlier messages are settled. */
+// BB orders rows by their start. Input sent while the next question streams
+// can follow it on screen, but cannot answer a message that finished later.
+function answered(items: readonly OutlineItem[], anchor: number, written: number): boolean {
+  if (written <= anchor) return false;
+  const end = items[anchor]?.messageSeq;
+  const input = items[written]!;
+  const seq = input.messageSeq ?? userSeq(input.id);
+  return end === undefined || seq === null || seq > end;
+}
+
+function lastWritten(items: readonly OutlineItem[]): number {
+  let highest = -1;
+  let written = -1;
+  items.forEach((item, index) => {
+    if (item.role !== "user") return;
+    const seq = item.messageSeq ?? userSeq(item.id);
+    if (seq !== null && seq < highest) return;
+    if (item.machine !== true) written = index;
+    if (seq !== null) highest = seq;
+  });
+  return written;
+}
+
+/** A later assistant message settles the previous one. A steer can arrive mid-message. */
 export function replyFinished(items: readonly OutlineItem[] | null, anchorId: string): boolean {
   if (!items) return false;
   const index = items.findIndex((item) => item.id === anchorId);
-  if (index < 0) return false;
-  return items[index]?.completed === true || items.slice(index + 1).some((item) => item.role === "assistant")
-    || hasLaterRow(items, anchorId, () => true) === true;
-}
-
-function hasLaterRow(items: readonly OutlineItem[] | null, anchorId: string, counts: (item: OutlineItem) => boolean): boolean | null {
-  if (items === null) return null;
-  const anchor = items.findIndex((item) => item.id === anchorId);
-  if (anchor === -1) return null;
-  let highest = -1;
-  for (const [index, item] of items.entries()) {
-    if (item.role !== "user") continue;
-    const seq = userSeq(item.id);
-    if (seq !== null && seq < highest) continue;
-    if (index > anchor && counts(item)) return true;
-    if (seq !== null) highest = seq;
-  }
-  return false;
+  return index >= 0 && (items[index]?.completed === true || items.slice(index + 1).some((item) => item.role === "assistant"));
 }
 
 /** How many of the newest unanswered replies are looked at for questions. */
@@ -107,17 +117,11 @@ export interface OpenReplies {
  */
 export function openReplies(items: readonly OutlineItem[] | null, { newest = true }: { newest?: boolean } = {}): OpenReplies {
   if (items === null) return { ids: [], turns: 0 };
-  let highest = -1;
-  let written = -1;
-  items.forEach((item, index) => {
-    if (item.role !== "user") return;
-    const seq = userSeq(item.id);
-    if (seq !== null && seq < highest) return;
-    if (item.machine !== true) written = index;
-    if (seq !== null) highest = seq;
-  });
+  const written = lastWritten(items);
   const open: number[] = [];
-  for (let index = written + 1; index < items.length; index++) if (items[index]?.role === "assistant") open.push(index);
+  items.forEach((item, index) => {
+    if (item.role === "assistant" && !answered(items, index, written)) open.push(index);
+  });
   const last = open.at(-1);
   if (!newest && last !== undefined && !replyFinished(items, items[last]!.id)) open.pop();
   const kept = open.slice(-MAX_OPEN_REPLIES);
