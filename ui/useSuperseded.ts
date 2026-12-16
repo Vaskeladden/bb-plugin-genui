@@ -112,7 +112,9 @@ class ThreadOutlines {
         callback: (change) => {
           const types = change.metadata?.eventTypes;
           if (types?.includes("item/agentMessage/delta")) entry.sawText = true;
-          const completed = types?.includes("item/completed") && (entry.sawText || entry.checking === entry.items);
+          // A tool completion may have consumed sawText and started a read
+          // just before the message finished. Refresh that snapshot too.
+          const completed = types?.includes("item/completed") && (entry.sawText || entry.fetching || entry.checking === entry.items);
           if (completed) entry.sawText = false;
           if (completed || affectsConversation(change)) this.schedule(entry, threadId);
         },
