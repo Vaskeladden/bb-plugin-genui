@@ -31,10 +31,12 @@ export function guardBallots(bb: BbPluginApi): void {
       const matches = (text: string) => text.split("\n").some((line) => prefixes.some((prefix) => line.startsWith(prefix)));
       const queued = await bb.sdk.threads.queuedMessages.list({ threadId });
       const events = await bb.sdk.threads.events.list({
-        threadId, types: ["client/turn/requested"], afterSeq: String(prior.after), order: "asc", limit: "100",
+        threadId, types: ["client/turn/requested", "client/turn/rejected"], afterSeq: String(prior.after), order: "asc", limit: "100",
       });
+      const rejected = new Set(events.flatMap((event) => event.type === "client/turn/rejected" ? [event.data.requestId] : []));
       if (queued.some((row) => row.content.some((part) => part.type === "text" && matches(part.text)))
-        || events.some((event) => event.type === "client/turn/requested" && event.data.input.some((part) => part.type === "text" && matches(part.text)))) {
+        || events.some((event) => event.type === "client/turn/requested" && !rejected.has(event.data.requestId)
+          && event.data.input.some((part) => part.type === "text" && matches(part.text)))) {
         return { action: "reject", message: "An answer to this form was already sent." };
       }
       if (events.length === 100) return { action: "reject", message: "This form is out of date." };

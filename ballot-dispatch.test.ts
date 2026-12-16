@@ -40,6 +40,20 @@ describe("a ballot across browser sessions", () => {
     expect(await send("again")).toMatchObject({ action: "reject" });
   });
 
+  it("allows retry only after the matching request was rejected", async () => {
+    vi.useFakeTimers();
+    const { harness, send } = start();
+    await send("phone");
+    vi.advanceTimersByTime(60_000);
+    const input = [{ type: "text", text: "Choice: Yes\nAnswer to form turn-i7#1" }];
+    const request = { type: "client/turn/requested", data: { requestId: "one", input } };
+    const rejected = (requestId: string) => ({ type: "client/turn/rejected", data: { requestId } });
+    harness.sdk.stub("threads.events.list", async () => [request, rejected("two")]);
+    expect(await send("again")).toMatchObject({ action: "reject" });
+    harness.sdk.stub("threads.events.list", async () => [request, rejected("one")]);
+    expect(await send("again")).toMatchObject({ action: "proceed" });
+  });
+
   it("allows retry after a failure before BB accepted anything", async () => {
     vi.useFakeTimers();
     const { send } = start();

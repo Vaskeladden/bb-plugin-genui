@@ -13,7 +13,7 @@ import { ballotText } from "../core/ballotText";
 import { asksQuestion } from "../core/questions";
 import type { Action, Diagnostic, Value } from "../core/types";
 import { GALLERY_SHEET, sheetFor, useBlockAnswers, type Selection, type SentAnswer, type SheetEntry } from "./answerSheet";
-import { BallotContext, register, SendOutsideContext, useBlockBallot, useBlockState, useBallotGroup, useSending, type BallotApi } from "./ballot";
+import { BallotContext, register, SendOutsideContext, useBlockBallot, useBlockState, useBallotGroup, useHeld, useSending, type BallotApi } from "./ballot";
 import {
   DiagnosticList,
   exampleTitle,
@@ -178,8 +178,10 @@ export function LiveUi({
 
   // A block that asks keeps its picks until its Send (ui/ballot.ts).
   const asking = useMemo(() => asksQuestion(program), [program]);
+  const group = target.kind === "thread" ? `${target.threadId}\n${target.messageId}` : `gallery\n${stateKey}`;
+  const held = useHeld(group);
   const question = asking && target.kind === "thread" && target.origin === undefined ? target : null;
-  const replaced = useReplacedQuestion(question?.threadId ?? "", question?.reply ?? null, !streaming && !writing);
+  const replaced = useReplacedQuestion(question?.threadId ?? "", question?.reply ?? null, !streaming && !writing && !held);
   const superseded = replaced || answeredBefore;
   const persist = blockKey !== null;
   const own = useBlockBallot(stateKey, persist);
@@ -191,7 +193,6 @@ export function LiveUi({
   const sent = !asking ? null : (own.sent ?? (earlier?.length ? earlier.map((answer) => answer.text).join("\n") : null));
   const locked = asking && (superseded === true || sent !== null);
   // This block's part of the reply's Send.
-  const group = target.kind === "thread" ? `${target.threadId}\n${target.messageId}` : `gallery\n${stateKey}`;
   // While its message is on the way, a change would be left out of it.
   const sending = useSending(group);
 

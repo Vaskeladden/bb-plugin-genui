@@ -591,6 +591,41 @@ describe("one message per questionnaire", () => {
     expect(posted()).toBe(`${RECOMMENDED}\n${answers()}\n${RECOMMENDED}\n${answers(2)}`);
   });
 
+  it("verifies the completed question before an out-of-order rejected steer", async () => {
+    const id = reply(ASK);
+    composer.running = true;
+    threads[id]![0]!.id = id + ":user-seed:10";
+    threads[id]![1]!.sourceSeqEnd = 42;
+    threads[id]!.push({ id: id + ":user-seed:3", role: "user", text: "Old steer" });
+    const [inline] = await inReply(ASK);
+    expect(send(inline!).disabled).toBe(false);
+  });
+
+  it("keeps stored questions out of the banner when a later fence is unclosed", async () => {
+    const id = reply();
+    stored.source = ASK;
+    threads[id]![1]!.text = '::ui{id="abcde12345"}\n\n' + fence(ASK).slice(0, -3);
+    const banner = render(<OpenQuestionsBanner />);
+    await settle();
+    expect(banner.container.querySelector("[data-genui-send]")).toBeNull();
+  });
+
+  it("checks a completion immediately even when a failed read has scheduled a retry", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const id = reply(ASK);
+    composer.running = true;
+    threads[id]![1]!.sourceSeqEnd = 42;
+    sdk.threads.events.list.mockRejectedValueOnce(new Error("offline"));
+    const [inline] = await inReply(ASK);
+    expect(send(inline!).disabled).toBe(true);
+    await act(async () => {
+      sdk.changes.get(id)!({ changes: ["events-appended"], metadata: { eventTypes: ["item/completed"] } });
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    await settle();
+    expect(send(inline!).disabled).toBe(false);
+  });
+
   it("opens inline and in Your next move on completion without waiting for a new turn", async () => {
     const id = reply(ASK);
     composer.running = true;

@@ -29,6 +29,7 @@ interface ThreadEntry {
   /** Something changed while the read was in flight; read again after it. */
   stale: boolean;
   refreshTimer: number | undefined;
+  retryDelay: number;
   releaseTimer: number | undefined;
 }
 
@@ -67,15 +68,19 @@ class ThreadOutlines {
    * a message, so their completion alone is not proof it finished. */
   async checkTail(threadId: string, items: readonly OutlineItem[]): Promise<void> {
     const entry = this.entries.get(threadId);
-    const tail = items.at(-1);
-    if (!entry || entry.items !== items || entry.checking === items || tail?.role !== "assistant" || tail.completed) return;
+    if (!entry || entry.items !== items || entry.checking === items) return;
+    // A rejected steer can sit out of order after the last assistant message.
+    let index = items.length - 1;
+    while (index >= 0 && items[index]?.role !== "assistant") index--;
+    const tail = items[index];
+    if (!tail || replyFinished(items, tail.id)) return;
     entry.checking = items;
     const signal = entry.abort.signal;
     try {
       const { rows } = await this.sdk.threads.timeline({ threadId, segmentLimit: "1", deferContent: "true", signal });
       const row = rows.find((candidate) => candidate.id === tail.id);
       if (!row || row.kind !== "conversation") {
-        if (!signal.aborted && entry.items === items) this.schedule(entry, threadId, 4000);
+        if (!signal.aborted && entry.items === items) this.schedule(entry, threadId, true);
         return;
       }
       const seq = row.sourceSeqEnd;
@@ -83,13 +88,13 @@ class ThreadOutlines {
         threadId, types: ["item/completed"], afterSeq: String(seq - 1), beforeSeq: String(seq + 1), limit: "1", signal,
       });
       if (event?.type !== "item/completed" || event.seq !== seq || event.data.item.type !== "agentMessage"
-        || !tail.id.endsWith(`|item:${event.data.item.id}`) || entry.items?.at(-1)?.id !== tail.id) return;
+        || !tail.id.endsWith(`|item:${event.data.item.id}`) || entry.items !== items) return;
       entry.verified = tail.id;
-      entry.items = [...entry.items.slice(0, -1), { ...tail, completed: true }];
+      entry.items = items.map((item) => item === tail ? { ...item, completed: true } : item);
       for (const listener of entry.listeners) listener();
     } catch {
       // A transient failure must not leave the last form waiting for the turn to end.
-      if (!signal.aborted && entry.items === items) this.schedule(entry, threadId, 4000);
+      if (!signal.aborted && entry.items === items) this.schedule(entry, threadId, true);
     }
   }
 
@@ -113,6 +118,7 @@ class ThreadOutlines {
       sawText: false,
       stale: false,
       refreshTimer: undefined,
+      retryDelay: 0,
       releaseTimer: undefined,
     };
     this.entries.set(threadId, entry);
@@ -141,12 +147,17 @@ class ThreadOutlines {
     }
   }
 
-  private schedule(entry: ThreadEntry, threadId: string, delay = REFRESH_DELAY_MS): void {
-    if (entry.refreshTimer !== undefined) return;
+  private schedule(entry: ThreadEntry, threadId: string, retry = false): void {
+    // A real event takes priority over a pending retry, including reconnects.
+    if (entry.refreshTimer !== undefined) {
+      if (retry || !entry.retryDelay) return;
+      clearTimeout(entry.refreshTimer);
+    }
+    entry.retryDelay = retry ? Math.min(30_000, entry.retryDelay * 2 || 4_000) : 0;
     entry.refreshTimer = window.setTimeout(() => {
       entry.refreshTimer = undefined;
       this.refresh(entry, threadId);
-    }, delay);
+    }, entry.retryDelay || REFRESH_DELAY_MS);
   }
 
   private refresh(entry: ThreadEntry, threadId: string): void {
@@ -167,7 +178,7 @@ class ThreadOutlines {
         // replies count as unanswered, as they did before any outline: not left provisional.
         () => {
           if (entry.abort.signal.aborted) return;
-          this.schedule(entry, threadId, 4000);
+          this.schedule(entry, threadId, true);
           if (entry.items !== null) return;
           entry.items = [];
           for (const listener of entry.listeners) listener();

@@ -54,10 +54,13 @@ export interface QuestionBlock {
 
 type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
 
+function hasUnclosedUi(text: string): boolean {
+  const lines = text.split("\n");
+  return findFences(lines).some((fence) => fence.language === "ui" && fence.close === lines.length);
+}
+
 /** The ```ui blocks of a reply's text that ask something; a block that does not compile asks nothing. */
 export function questionBlocks(messageId: string, text: string): QuestionBlock[] {
-  const lines = text.split("\n");
-  if (findFences(lines).some((fence) => fence.language === "ui" && fence.close === lines.length)) return [];
   return boardSegments(text).flatMap((segment) => {
     if (segment.kind !== "block" || segment.language !== "ui") return [];
     const { program } = compile(segment.code);
@@ -106,7 +109,7 @@ function useCopyQuestions(threadId: string, running: boolean): readonly Question
     rpc.call("copy_report", { threadId }).then(
       (report) => {
         if (!live) return;
-        const found = report === null ? NO_BLOCKS : questionBlocks(copyMessageId(report.copyId), report.text).map((block) => ({ ...block, origin: copyOrigin(report) }));
+        const found = report === null || hasUnclosedUi(report.text) ? NO_BLOCKS : questionBlocks(copyMessageId(report.copyId), report.text).map((block) => ({ ...block, origin: copyOrigin(report) }));
         setBlocks({ threadId, blocks: found });
       },
       // A failed read keeps what is shown.
@@ -159,7 +162,7 @@ function useQuestionBlocks(threadId: string, replies: OpenReplies): readonly Que
       let failed = false;
       for (const [id, text] of texts) {
         try {
-          remember(id, [...questionBlocks(id, text), ...(await storedQuestions(rpc, id, text))]);
+          remember(id, hasUnclosedUi(text) ? NO_BLOCKS : [...questionBlocks(id, text), ...(await storedQuestions(rpc, id, text))]);
         } catch {
           failed = true;
         }
