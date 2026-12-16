@@ -218,9 +218,15 @@ The internals behind [the README](../README.md): how agents learn the language, 
    primary Button, a Plan's required steps and a Decision's leader are
    preselected and marked as recommended; every single choice gets an
    "Other" row with a text field (a Select with more than 8 options stays a
-   dropdown that has it). Send waits while the reply is still being written
-   or a stored `::ui` of it is still being fetched, and while an "Other" is
-   empty, and one Send is in flight per group. Ticks are kept by a task's or
+   dropdown that has it). Send waits for the message to finish, including
+   all its fences and stored `::ui` blocks, and for any "Other" field to be
+   filled in. The last message in a running turn is ready when its timeline
+   row ends in the matching `item/completed`. The newest question replaces
+   earlier questions in the thread and above the composer.
+   Each group has one Send in flight. The browser sends in `auto` mode as
+   the user so a running agent gets the answer. Across clients the dispatch
+   hook (`ballot-dispatch.ts`) reserves the form and checks retries against
+   the queue and the thread history. Ticks are kept by a task's or
    step's `id`, else its title.
    Sending locks the blocks (`<stateKey>:sent` keeps the message).
    Every other pick goes through the thread's composer, the answer sheet

@@ -25,6 +25,7 @@
 //   currentVersion); the boards from before stay in the history.
 import { cliCommand, defineCli, defineRpcContract, PluginCliError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { guardBallots } from "./ballot-dispatch";
 import {
   listGallery,
   loadGalleryAsset,
@@ -324,6 +325,7 @@ const STATUS_PLUGIN = "vaskeladden-bb";
 const STATUS_REQUEST_METHOD = "thread_status_request";
 
 export default async function plugin(bb: BbPluginApi) {
+  guardBallots(bb);
   const web = createWebLookups(bb);
   bb.settings.define(MOTION_SETTINGS);
   /** Image searches and Wikipedia photos (Map places) for markdown renderings: the photo found, or null (none, or lookups off). */

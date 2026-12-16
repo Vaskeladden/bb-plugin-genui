@@ -8,11 +8,12 @@ import { collectLoads, dataKey, evaluate, imageSearches, initialState, toMarkdow
 import { answersText } from "../core/answers";
 import { ballotLang, ballotSource, collectBallot } from "../core/ballot";
 import { quoteSourceLines } from "../core/sourceLine";
+import { useReplacedQuestion } from "./nextMove";
 import { ballotText } from "../core/ballotText";
 import { asksQuestion } from "../core/questions";
 import type { Action, Diagnostic, Value } from "../core/types";
 import { GALLERY_SHEET, sheetFor, useBlockAnswers, type Selection, type SentAnswer, type SheetEntry } from "./answerSheet";
-import { BallotContext, register, SendOutsideContext, useBlockBallot, useBlockState, useBallotGroup, useSending, type BallotApi } from "./ballot";
+import { BallotContext, register, SendOutsideContext, useBlockBallot, useBlockState, useBallotGroup, useHeld, useSending, type BallotApi } from "./ballot";
 import {
   DiagnosticList,
   exampleTitle,
@@ -40,8 +41,8 @@ const UNPLACED = Number.MAX_SAFE_INTEGER;
 
 /**
  * Where a block's answers go. In a thread they are staged into the thread's
- * composer (ui/answerSheet.ts), and `send` posts one at once only when the
- * thread has no composer on screen. The gallery shows what it would stage.
+ * composer (ui/answerSheet.ts). A ballot posts directly, as does a suggestion
+ * when no composer is on screen. The gallery shows what it would stage.
  */
 export type AnswerTarget =
   | {
@@ -61,7 +62,7 @@ export type AnswerTarget =
       readonly reply: number | null;
       /** For a block outside the chat (a status board): the line that says where its answers come from (core/answers.ts). */
       readonly origin?: string;
-      send(text: string): Promise<void>;
+      send(text: string, form?: string): Promise<void>;
     }
   | { readonly kind: "gallery" };
 
@@ -77,7 +78,7 @@ export function LiveUi({
   readText,
   loadAudio,
   loadAsset,
-  superseded = false,
+  superseded: answeredBefore = false,
   threadId,
   blockKey,
   gallery,
@@ -177,6 +178,11 @@ export function LiveUi({
 
   // A block that asks keeps its picks until its Send (ui/ballot.ts).
   const asking = useMemo(() => asksQuestion(program), [program]);
+  const group = target.kind === "thread" ? `${target.threadId}\n${target.messageId}` : `gallery\n${stateKey}`;
+  const held = useHeld(group);
+  const question = asking && target.kind === "thread" && target.origin === undefined ? target : null;
+  const replaced = useReplacedQuestion(question?.threadId ?? "", question?.reply ?? null, !streaming && !writing && !held);
+  const superseded = replaced || answeredBefore;
   const persist = blockKey !== null;
   const own = useBlockBallot(stateKey, persist);
   const current = useMemo(() => (asking ? collectBallot(roots, own.picks, initial, lang) : null), [asking, roots, own.picks, initial, lang]);
@@ -187,7 +193,6 @@ export function LiveUi({
   const sent = !asking ? null : (own.sent ?? (earlier?.length ? earlier.map((answer) => answer.text).join("\n") : null));
   const locked = asking && (superseded === true || sent !== null);
   // This block's part of the reply's Send.
-  const group = target.kind === "thread" ? `${target.threadId}\n${target.messageId}` : `gallery\n${stateKey}`;
   // While its message is on the way, a change would be left out of it.
   const sending = useSending(group);
 
@@ -234,7 +239,7 @@ export function LiveUi({
   // Which block its Send's lines answer: its message and its place there.
   const answersTo =
     target.kind === "thread" ? ballotSource(target.messageId, target.place === undefined ? target.fence : target.place) : ballotSource("gallery", 0);
-  const send = target.kind === "thread" ? target.send : null;
+  const send = useMemo(() => target.kind === "thread" ? (text: string) => target.send(text, target.messageId) : null, [target]);
   const origin = target.kind === "thread" ? (target.origin ?? null) : null;
   // As text, so the block registers again only when what it would send changes.
   const collected = current === null ? null : JSON.stringify(current);

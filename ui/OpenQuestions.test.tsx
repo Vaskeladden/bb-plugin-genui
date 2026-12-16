@@ -2,7 +2,7 @@
 // "Your next move" above the message field: the newest unanswered question is
 // shown there as the same block, also when a machine message pushed it up the
 // thread; the reply's copy folds to a pointer. A question the user answered,
-// or one in a turn still running, is not shown.
+// or one in a message still being written, is not shown.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
@@ -175,10 +175,10 @@ describe("OpenQuestionsBanner", () => {
     expect(labels).toEqual(expect.arrayContaining(["Use in memory", "Use Redis"]));
   });
 
-  it("shows nothing from a turn still running, and reads no timeline", async () => {
+  it("checks the tail but never shows a message that is still streaming", async () => {
     await show("newest", true);
     expect(banner()).toBeNull();
-    expect(sdk.threads.timeline).not.toHaveBeenCalled();
+    expect(sdk.threads.timeline).toHaveBeenCalledTimes(1);
   });
 
   it("tells the reply's copy that it is answered in the box, until the box folds", async () => {

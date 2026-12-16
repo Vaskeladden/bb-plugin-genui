@@ -15,14 +15,24 @@ import { READ_TIMEOUT_MS } from "./replyText";
 declare const jsdom: { window: Window };
 
 const { sdk, rpc, threads, composer, stored, toastError } = vi.hoisted(() => {
-  type Row = { id: string; role: "assistant" | "user"; text: string };
+  type Row = { sourceSeqEnd?: number; id: string; role: "assistant" | "user"; text: string };
   const threads: Record<string, Row[]> = {};
+  const changes = new Map<string, (event: unknown) => void>();
   const sdk = {
-    subscribe: () => () => {},
+    changes,
+    subscribe: ({ threadId, callback }: { threadId?: string; callback: (event: unknown) => void }) => {
+      if (threadId) changes.set(threadId, callback);
+      return () => { if (threadId) changes.delete(threadId); };
+    },
     threads: {
       send: vi.fn((_input: { threadId: string; mode: string; input: { type: string; text: string }[] }) => Promise.resolve()),
+      events: { list: vi.fn(({ threadId, afterSeq }: { threadId: string; afterSeq: string }) => {
+        const seq = Number(afterSeq) + 1;
+        const item = { type: "agentMessage", id: threadId + "-i1" };
+        return Promise.resolve(seq === 42 ? [{ type: "item/completed", seq, data: { item } }] : []);
+      }) },
       conversationOutline: ({ threadId }: { threadId: string }) =>
-        Promise.resolve({ items: (threads[threadId] ?? []).map(({ id, role, text }) => ({ id, role, preview: text.slice(0, 200) })) }),
+        Promise.resolve({ items: (threads[threadId] ?? []).map(({ id, role, text, sourceSeqEnd }) => ({ id, role, messageSeq: sourceSeqEnd, preview: text.slice(0, 200) })) }),
       timeline: ({ threadId }: { threadId: string }) =>
         Promise.resolve({ rows: (threads[threadId] ?? []).map((row) => ({ ...row, kind: "conversation" })), timelinePage: { olderCursor: null } }),
     },
@@ -165,9 +175,11 @@ async function press(button: HTMLElement): Promise<void> {
 function posted(): string {
   expect(sdk.threads.send).toHaveBeenCalledTimes(1);
   const [input] = sdk.threads.send.mock.calls[0]!;
-  expect(input).toMatchObject({ threadId, mode: "queue-if-active", input: [{ type: "text", mentions: [] }] });
-  // Sent as the person: no sending thread or plugin on it.
-  expect(Object.keys(input).sort()).toEqual(["input", "mode", "threadId"]);
+  const ballot = /\n(?:Answer to form|Svar på skjema) /.test(input.input[0]!.text);
+  expect(input).toMatchObject({ threadId, mode: ballot ? "auto" : "queue-if-active", input: [{ type: "text", mentions: [] }] });
+  if (ballot) expect(input).toMatchObject({ pluginSubmission: { pluginId: "genui", data: { form: expect.any(String), attempt: expect.any(String) } } });
+  expect(input).not.toHaveProperty("originPluginId");
+  expect(input).not.toHaveProperty("senderThreadId");
   return input.input[0]!.text;
 }
 
@@ -568,6 +580,118 @@ describe("one message per questionnaire", () => {
     expect(send(two!).textContent).toBe("Sent");
   });
 
+  it("sends a completed message mid-turn exactly once with both forms", async () => {
+    const id = reply(ASK, ASK);
+    composer.running = true;
+    threads[id]![1]!.sourceSeqEnd = 42;
+    const [first, last] = await inReply(ASK, ASK);
+    expect(first!.querySelector("[data-genui-send]")).toBeNull();
+    expect(send(last!).disabled).toBe(false);
+    await press(send(last!));
+    expect(posted()).toBe(`${RECOMMENDED}\n${answers()}\n${RECOMMENDED}\n${answers(2)}`);
+  });
+
+  it("verifies the completed question before an out-of-order rejected steer", async () => {
+    const id = reply(ASK);
+    composer.running = true;
+    threads[id]![0]!.id = id + ":user-seed:10";
+    threads[id]![1]!.sourceSeqEnd = 42;
+    threads[id]!.push({ id: id + ":user-seed:3", role: "user", text: "Old steer" });
+    const [inline] = await inReply(ASK);
+    expect(send(inline!).disabled).toBe(false);
+  });
+
+  it("keeps stored questions out of the banner when a later fence is unclosed", async () => {
+    const id = reply();
+    stored.source = ASK;
+    threads[id]![1]!.text = '::ui{id="abcde12345"}\n\n' + fence(ASK).slice(0, -3);
+    const banner = render(<OpenQuestionsBanner />);
+    await settle();
+    expect(banner.container.querySelector("[data-genui-send]")).toBeNull();
+  });
+
+  it("checks a completion immediately even when a failed read has scheduled a retry", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const id = reply(ASK);
+    composer.running = true;
+    threads[id]![1]!.sourceSeqEnd = 42;
+    sdk.threads.events.list.mockRejectedValueOnce(new Error("offline"));
+    const [inline] = await inReply(ASK);
+    expect(send(inline!).disabled).toBe(true);
+    await act(async () => {
+      sdk.changes.get(id)!({ changes: ["events-appended"], metadata: { eventTypes: ["item/completed"] } });
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    await settle();
+    expect(send(inline!).disabled).toBe(false);
+  });
+
+  it.each(["[ci watcher] Green", "Yes\nAnswer to form earlier#1"])("waits for completion across mid-message input: %s", async (text) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const id = reply(ASK);
+    composer.running = true;
+    threads[id]![1]!.sourceSeqEnd = 39;
+    threads[id]!.push({ id: id + ":user-seed:40", role: "user", text });
+    const [inline] = await inReply(ASK);
+    const banner = render(<OpenQuestionsBanner />);
+    await settle();
+    expect(inline!.querySelector("[data-genui-send] button:enabled")).toBeNull();
+    expect(banner.container.querySelector("[data-genui-send]")).toBeNull();
+    threads[id]![1]!.sourceSeqEnd = 42;
+    await act(async () => {
+      sdk.changes.get(id)!({ changes: ["events-appended"], metadata: { eventTypes: ["item/completed"] } });
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    await settle();
+    expect(send(banner.container).disabled).toBe(false);
+    await press(send(banner.container));
+    expect(posted()).toBe(`${RECOMMENDED}\n${answers()}`);
+  });
+
+  it("opens inline and in Your next move on completion without waiting for a new turn", async () => {
+    const id = reply(ASK);
+    composer.running = true;
+    threads[id]![1]!.sourceSeqEnd = 41;
+    const [inline] = await inReply(ASK);
+    const { container: box } = render(<OpenQuestionsBanner />);
+    await settle();
+    expect(send(inline!).disabled).toBe(true);
+    expect(box.querySelector("[data-genui-send]")).toBeNull();
+    threads[id]![1]!.sourceSeqEnd = 42;
+    await act(async () => {
+      sdk.changes.get(id)!({ changes: ["events-appended"], metadata: { eventTypes: ["item/completed"] } });
+      await new Promise((resolve) => setTimeout(resolve, 220));
+    });
+    await settle();
+    expect(send(box).disabled).toBe(false);
+    expect(inline!.querySelector("[data-genui-send]")).toBeNull();
+    await press(send(box));
+    expect(posted()).toBe(`${RECOMMENDED}\n${answers()}`);
+  });
+
+  it("retires the older inline form even when the latest question is folded", async () => {
+    const id = reply(ASK);
+    threads[id]!.push({ id: row(id, 2), role: "assistant", text: fence(ASK) });
+    localStorage.setItem(`bb.genui.questions.folded:${id}`, "1");
+    const [inline] = await inReply(ASK);
+    await inBox();
+    expect(inline!.querySelector("[data-genui-send]")).toBeNull();
+    expect(inline!.querySelector("fieldset")!.disabled).toBe(true);
+  });
+
+  it("keeps a completed message with an unclosed second fence from sending a partial answer", async () => {
+    const id = reply(ASK, ASK);
+    threads[id]![1]!.text = threads[id]![1]!.text.slice(0, -3);
+    const [first] = await inReply(ASK);
+    const message = { id: row(id), threadId: id, turnId: "turn", projectId: "project" };
+    const { container } = render(<SlotFence language="ui" status="unclosed" code={ASK} index={1} message={message} Original={() => <pre />} />);
+    const banner = render(<OpenQuestionsBanner />);
+    await settle();
+    expect(first!.querySelector("[data-genui-send]")).toBeNull();
+    expect(send(container).disabled).toBe(true);
+    expect(banner.container.querySelector("[data-genui-send]")).toBeNull();
+  });
+
   it("waits for the reply to be finished: a later block of it may not be on screen yet", async () => {
     reply(ASK);
     composer.running = true;
@@ -575,8 +699,9 @@ describe("one message per questionnaire", () => {
     expect(send(root!).disabled).toBe(true);
     expect(root!.textContent).toContain("Send opens when the reply is finished");
     cleanup();
-    // Another turn has started since (a CI result): that reply is finished.
+    // A CI result after the finished reply does not answer it.
     const id = reply(ASK);
+    threads[id]![1]!.sourceSeqEnd = 42;
     threads[id]!.push({ id: `${id}:user:2`, role: "user", text: "[ci watcher] Checks passed" });
     const [later] = await inReply(ASK);
     expect(send(later!).disabled).toBe(false);

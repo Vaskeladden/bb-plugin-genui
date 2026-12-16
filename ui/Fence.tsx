@@ -9,6 +9,7 @@ import { asksQuestion } from "../core/questions";
 import { fileOpenTarget, THREAD_STORAGE_PREFIX } from "../core/file-target";
 import { useAnswerComposers } from "./answerSheet";
 import { AppBlock } from "./AppBlock";
+import { sendToThread } from "./send";
 import { holdGroup } from "./ballot";
 import { LiveUi, RenderFailure, type AnswerTarget } from "./LiveUi";
 import { useReplyText } from "./replyText";
@@ -20,8 +21,8 @@ import { useMotionScope } from "./components/motion";
 export type FenceLanguage = "ui" | "app";
 
 export interface ThreadActions {
-  /** Posts `text` to the thread as the user's message: only for a thread without a composer on screen to stage answers in. */
-  send(threadId: string, text: string): Promise<void>;
+  /** Posts `text` to the thread as the user's message: a ballot or a suggestion without a composer. */
+  send(threadId: string, text: string, form?: string): Promise<void>;
   openFile(threadId: string, path: string, line?: number): Promise<boolean>;
 }
 
@@ -35,9 +36,7 @@ export function useThreadActions(): ThreadActions {
   const sdk = useSdk();
   const navigate = useBbNavigate();
   const send = useCallback(
-    async (threadId: string, text: string) => {
-      await sdk.threads.send({ threadId, mode: "queue-if-active", input: [{ type: "text", text, mentions: [] }] });
-    },
+    (threadId: string, text: string, form?: string) => sendToThread(sdk, threadId, text, form),
     [sdk],
   );
   const openFile = useCallback(
@@ -135,7 +134,7 @@ function useAnswerTarget(
 ): AnswerTarget {
   const reply = useReplyIndex(threadId, messageId);
   return useMemo<AnswerTarget>(
-    () => ({ kind: "thread", threadId, messageId, fence, place, reply, origin, send: (text) => actions.send(threadId, text) }),
+    () => ({ kind: "thread", threadId, messageId, fence, place, reply, origin, send: (text, form) => actions.send(threadId, text, form) }),
     [threadId, messageId, fence, place, reply, origin, actions],
   );
 }
