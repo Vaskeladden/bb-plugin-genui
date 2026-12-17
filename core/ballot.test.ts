@@ -51,6 +51,11 @@ function expectShape(message: string): void {
   }
 }
 
+it("uses neutral wording throughout Norwegian ballots", () => {
+  const copy = JSON.stringify(ballotText("nb"), (_, value) => typeof value === "function" ? value.toString() : value);
+  expect(copy).not.toMatch(/(?<![\p{L}\p{M}\p{N}_])(?:du|deg|din|ditt|dine|dere)(?![\p{L}\p{M}\p{N}_])/iu);
+});
+
 describe("ballotSource", () => {
   it("names the message by the item id ending BB's row id, and the block from 1", () => {
     expect(ballotSource(ROW, 0)).toBe(`${ITEM}#1`);
@@ -176,9 +181,9 @@ describe("every kind of question ends with its source line", () => {
     expect(message).toBe(`Queue: Alpha (recommended)\nAnswer to form ${ITEM}#1`);
   });
 
-  it("a Plan, in Norwegian «Steg du godtar»", () => {
+  it("a Plan, in Norwegian «Godkjente steg»", () => {
     const message = ballotMessage([part(`Form([Plan([{title: "A"}, {title: "B", optional: true}])], lang: "nb")`)]);
-    expect(message).toBe(`Steg du godtar: 1 (hopper over 2)\nSvar på skjema ${ITEM}#1`);
+    expect(message).toBe(`Godkjente steg: 1 (hopper over 2)\nSvar på skjema ${ITEM}#1`);
   });
 
   it("DoThis", () => {
