@@ -550,14 +550,14 @@ Form([
 ], lang: "nb")`;
     reply(code);
     const [root] = await inReply(code);
-    expect(within(root!).getByText("Steg du godtar")).toBeTruthy();
+    expect(within(root!).getByText("Godkjente steg")).toBeTruthy();
     expect(radio(root!, /Bare kunden/).textContent).toContain("Anbefalt");
     expect(box(root!, /Send kalenderfil/).textContent).toContain("Valgfritt");
     // A screen reader hears the step in the form's language too.
     expect(box(root!, /^Steg 3: Send kalenderfil$/)).toBeTruthy();
     await press(send(root!));
     expect(posted()).toBe(
-      ["Steg du godtar: 1, 2 (hopper over 3)", "Hvem kan endre dagen?: Bare kunden (anbefalt)", "Hvordan skal kunden få beskjed?: Push i appen (anbefalt)", answers(1, "nb")].join("\n"),
+      ["Godkjente steg: 1, 2 (hopper over 3)", "Hvem kan endre dagen?: Bare kunden (anbefalt)", "Hvordan skal kunden få beskjed?: Push i appen (anbefalt)", answers(1, "nb")].join("\n"),
     );
     expect(send(root!).textContent).toBe("Sendt");
   });
